@@ -162,11 +162,15 @@ class Clip(Trajectory):
             }
 
     def get_date(self):
-        track = self.parent.get_track_for_clip(self)
-        if track is not None:
-            video_start = track.get_video_by_title(Path(self.start.path).stem)
-            return date.fromtimestamp(video_start.get_file_timestamp())
-        else: return None
+        if self.parent.tracks:
+            track = self.parent.get_track_for_clip(self)
+            if track is not None:
+                video_start = track.get_video_by_title(Path(self.start.path).stem)
+                return date.fromtimestamp(video_start.get_file_timestamp())
+            else: return None
+        else:
+            #get date from start bookmark
+            return self.start.get_date()
 
     def infer_turn_direction(self, window_size=7, angle_threshold=20, min_velocity=5, add_to_observations=True):
         #machines are such messy coders. TODO: clean this up, gain understanding, and keep avoiding it for tasks other than test fixtures and the like
@@ -175,13 +179,19 @@ class Clip(Trajectory):
             angle_threshold=angle_threshold, min_velocity=min_velocity
         )
         if not turn_events:
-            return "straight"
+            direction = "straight"
+            if add_to_observations:
+                self.observations["turn_direction"] = direction
+            return direction
         event_changes = [
             max(event, key=lambda point: abs(point["angle_change"]))["angle_change"]
             for event in turn_events
         ]
         if len(event_changes) > 1 and abs(sum(event_changes)) <= max(angle_threshold, 30):
-            return "straight"
+            direction = "straight"
+            if add_to_observations:
+                self.observations["turn_direction"] = direction
+            return direction
 
         topology_graph = self.consolidated_graph
         if topology_graph is None:
@@ -194,8 +204,12 @@ class Clip(Trajectory):
             )
             change = turning_point["angle_change"]
             if abs(change) < angle_threshold:
-                return "straight"
-            return "right" if change > 0 else "left"
+                direction = "straight"
+            else:
+                direction = "right" if change > 0 else "left"
+            if add_to_observations:
+                self.observations["turn_direction"] = direction
+            return direction
 
         self.intersection_graph = osmnx.bearing.add_edge_bearings(
             self.intersection_graph
@@ -247,6 +261,8 @@ class Clip(Trajectory):
             trajectory_matches.append((endpoint, average_position(points), bearing))
 
         if len(trajectory_matches) != 2:
+            if add_to_observations:
+                self.observations["turn_direction"] = "straight"
             return "straight"
 
         geod = pyproj.Geod(ellps="WGS84")
@@ -277,6 +293,12 @@ class Clip(Trajectory):
                     angle_difference = abs(normalize_bearing(
                         leg_bearing - trajectory_bearing
                     ))
+                    #if angle difference > 90, revert the leg bearing to the opposite direction and recalculate
+                    if angle_difference > 90:
+                        leg_bearing = normalize_bearing(leg_bearing + 180)
+                        angle_difference = abs(normalize_bearing(
+                            leg_bearing - trajectory_bearing
+                        ))
                     _, _, distance = geod.inv(
                         position["lon"], position["lat"], node["x"], node["y"]
                     )
@@ -319,11 +341,22 @@ class Clip(Trajectory):
             ))
 
         if not event_matches:
-            turning_point = max(                (point for event in turn_events for point in event),                turning_points,
+            turning_point = max(                
+                (point for event in turn_events for point in event),
+                turning_points,
                 key=lambda point: abs(point["angle_change"]),
             )
             change = turning_point["angle_change"]
-            return "right" if change > 0 else "left"
+            match change:
+                case change if change > angle_threshold:
+                    direction = "right"
+                case change if change < -angle_threshold:
+                    direction = "left"
+                case _:
+                    direction = "straight"
+            if add_to_observations:
+                self.observations["turn_direction"] = direction
+            return direction
 
         alignment_error, _, direction, turn_angle, turning_point = min(
             event_matches, key=lambda match: (match[0], match[1])
@@ -333,11 +366,6 @@ class Clip(Trajectory):
                 self.uncertain = True
             change = turning_point["angle_change"]
             direction = "right" if change > 0 else "left"
-        print(
-            f"    Detected {direction} turn at time {turning_point['time']} "
-            f"(intersection bearing change={turn_angle:.1f} degrees, "
-            f"alignment error={alignment_error:.1f} degrees)."
-        )
         if add_to_observations:
             self.observations["turn_direction"] = direction
         return direction

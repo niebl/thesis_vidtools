@@ -199,7 +199,7 @@ class Trajectory(SerializableCollection):
                 angle_change is not None
                 and abs(angle_change) >= angle_threshold
                 and velocity is not None
-                and velocity >= min_velocity
+                #and velocity >= min_velocity
             )
 
             if qualifies:

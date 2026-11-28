@@ -10,6 +10,7 @@ import argparse
 import traceback
 import osmnx
 import math, time
+from tqdm import tqdm
 
 def get_features_along_linestring(
     linestring_geojson: dict,
@@ -203,13 +204,10 @@ def main():
     #print(f"Intersections found: {len(intersections)}")
     #print(intersections[["x", "y", "street_count"]].head())
 
-    #temporary
-    clips.clips = clips.clips[:5]
-
     #set clip intersection graphs
     log("- setting clip intersection graphs...")
-    for clip in clips.clips:
-        log(f"\033[K- Setting intersection graphs for clip \"{clip.oid}\"", end="\r")
+    for clip in tqdm(clips.clips, disable=not verbose):
+        #log(f"\033[K- Setting intersection graphs for clip \"{clip.oid}\"", end="\r")
         try:
             clip.set_intersection_graphs(
                 graph=graph,
@@ -221,8 +219,7 @@ def main():
     log(" ")
     log("- finished setting clip intersection graphs!")
     log("- detect viable turns in clips...")
-    for clip in clips.clips:
-        log(f"- Detecting turns for clip \"{Path(clip.videoclip).name}\"")
+    for clip in tqdm(clips.clips, disable=not verbose):
         try:
             clip.infer_turn_direction(window_size=7, angle_threshold=30, min_velocity=6)
         except Exception as e:
@@ -239,14 +236,9 @@ def main():
             except Exception as e:
                 print(e)
                 continue
-            
             date = clip.get_date()
             if date:
                 dates.add(date)
-            clip.geometry = clips.get_track_subsegment_for_clip(
-                clip, m_start=2, m_end=2
-                )
-            
         except Exception as e:
             traceback.print_exc()
             print(e)
