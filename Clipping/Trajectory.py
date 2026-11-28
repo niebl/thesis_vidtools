@@ -67,6 +67,48 @@ class Trajectory(SerializableCollection):
             always_xy=True).transform
         return shp.ops.transform(proj, feature)
 
+    @staticmethod
+    def to_signed_bearing(bearing):
+        return (bearing + 180) % 360 - 180
+
+    @staticmethod
+    def bearing_difference(first, second):
+        difference = abs(self.to_signed_bearing(first - second))
+        return min(difference, 180 - difference)
+
+    @staticmethod
+    def average_position(points):
+        return {
+            "lat": sum(point["lat"] for point in points) / len(points),
+            "lon": sum(point["lon"] for point in points) / len(points),
+        }
+
+    @staticmethod
+    def bearing_between(start, end):
+        longitude_delta = math.radians(end["lon"] - start["lon"])
+        latitude_start = math.radians(start["lat"])
+        latitude_end = math.radians(end["lat"])
+        bearing_y = math.sin(longitude_delta) * math.cos(latitude_end)
+        bearing_x = (
+            math.cos(latitude_start) * math.sin(latitude_end)
+            - math.sin(latitude_start) * math.cos(latitude_end) * math.cos(longitude_delta)
+        )
+        return math.degrees(math.atan2(bearing_y, bearing_x)) % 360
+    
+    @staticmethod
+    def average_bearing(points):
+        bearings = [
+            Trajectory.bearing_between(start, end)
+            for start, end in zip(points, points[1:])
+            if (start["lat"], start["lon"]) != (end["lat"], end["lon"])
+        ]
+        if not bearings:
+            return None
+        return Trajectory.to_signed_bearing(math.degrees(math.atan2(
+            sum(math.sin(math.radians(value)) for value in bearings),
+            sum(math.cos(math.radians(value)) for value in bearings),
+        )))
+
     def get_point_timestamp(self, index):
         return self.track[index]["time"]
     

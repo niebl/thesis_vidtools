@@ -1,9 +1,11 @@
 if __package__:
     from .Bookmarks import Bookmarks, Bookmark
     from .Trajectory import *
+    from .Intersection import *
 else:
     from Bookmarks import Bookmarks, Bookmark
     from Trajectory import *
+    from Intersection import *
 from pathlib import Path
 import av
 from datetime import datetime as dt
@@ -172,12 +174,113 @@ class Clip(Trajectory):
             #get date from start bookmark
             return self.start.get_date()
 
+    def get_turn_intersection(self, turn_events, angle_threshold=20, min_velocity=5, window_size=7):
+        # decides on the relevant intersection for a turn event
+        intersection = None
+
+        #at a turn
+        self.moving_window_heading_change(window_size=window_size)
+        turn_events = self.detect_turns(
+            angle_threshold=angle_threshold, min_velocity=min_velocity
+        )
+        event_changes = [
+            max(event, key=lambda point: abs(point["angle_change"]))["angle_change"]
+            for event in turn_events
+        ]
+        if turn_events and not (
+                len(event_changes) > 1 and 
+                abs(sum(event_changes)) <= max(angle_threshold, 30)
+            ):
+
+            candidates = []
+            for event in turn_events:
+                turning_point = max(
+                    event,
+                    key=lambda point: abs(point.get("angle_change", 0)),
+                )
+                poi = shape({
+                    "type": "Point",
+                    "coordinates": (turning_point["lon"], turning_point["lat"]),
+                })
+                candidates.append({
+                    "turning_point": turning_point,
+                    "poi": poi,
+                    "legs": None #not needed here yet
+                })
+                
+            closest_dist = float("inf")
+            #return the node with the closest distance to the turning point
+            for turn in candidates:
+                node_id = osmnx.nearest_nodes(
+                    self.consolidated_graph, 
+                    X=turn["poi"].x, Y=turn["poi"].y
+                )
+                node = self.consolidated_graph.nodes[node_id]
+                #distance to nearest node
+                dist_m = osmnx.distance.great_circle(
+                    node["y"], node["x"], turn["poi"].y, turn["poi"].x
+                )
+                if dist_m < closest_dist and node.get("street_count", 0) > 2:
+                    closest_dist = dist_m
+                    intersection = node_id
+            
+            return Intersection(
+                node_id=intersection,
+                original_graph=self.intersection_graph,
+                consolidated_graph=self.consolidated_graph
+            )
+
+        #for a straight, take the intersection with the highest intensity
+        line_coordinates = [
+            (point["lon"], point["lat"])
+            for point in self.geometry
+            if point.get("lon") is not None and point.get("lat") is not None
+        ]
+        trajectory = shapely.geometry.LineString(line_coordinates)
+        buffer_g = self.transform(
+            shapely.buffer(
+                self.transform(trajectory, 4326, 3857),
+                distance=25,
+            ),
+            3857,
+            4326,
+        )
+        #look through all nodes in a buffer of 25 meters around traj
+        highest_intensity = 0
+        for osmid, node in self.consolidated_graph.nodes(data=True):
+            node_point = shapely.geometry.Point(node["x"], node["y"])
+            if not buffer_g.covers(node_point) or node.get("street_count", 0) <= 2:
+                continue
+            candidate = Intersection(
+                node_id=osmid,
+                original_graph=self.intersection_graph,
+                consolidated_graph=self.consolidated_graph
+            )
+            intensity = candidate.get_intensity(unfiltered=True)
+            if intensity > highest_intensity:
+                highest_intensity = intensity
+                intersection = candidate
+
+        return intersection
+
     def infer_turn_direction(self, window_size=7, angle_threshold=20, min_velocity=5, add_to_observations=True):
+        
+        #helper for outputting direction based on angle change
+        def direction_from_angle_change(change): 
+            match change:
+                case change if change > angle_threshold:
+                    direction = "right"
+                case change if change < -angle_threshold:
+                    direction = "left"
+                case _:
+                    direction = "straight"
+            return direction
         #machines are such messy coders. TODO: clean this up, gain understanding, and keep avoiding it for tasks other than test fixtures and the like
         self.moving_window_heading_change(window_size=window_size)
         turn_events = self.detect_turns(
             angle_threshold=angle_threshold, min_velocity=min_velocity
         )
+        #initial checks, not looking at consolidaed graph yet
         if not turn_events:
             direction = "straight"
             if add_to_observations:
@@ -193,17 +296,12 @@ class Clip(Trajectory):
                 self.observations["turn_direction"] = direction
             return direction
 
-        topology_graph = self.consolidated_graph
-        if topology_graph is None or self.intersection_graph is None:
+        if self.consolidated_graph is None or self.intersection_graph is None:
             turning_point = max(
                 (point for event in turn_events for point in event),
                 key=lambda point: abs(point["angle_change"]),
             )
-            change = turning_point["angle_change"]
-            if abs(change) < angle_threshold:
-                direction = "straight"
-            else:
-                direction = "right" if change > 0 else "left"
+            direction = direction_from_angle_change(turning_point["angle_change"])
             if add_to_observations:
                 self.observations["turn_direction"] = direction
             return direction
@@ -212,50 +310,17 @@ class Clip(Trajectory):
             self.intersection_graph
         )
 
-        def normalize_bearing(bearing):
-            return (bearing + 180) % 360 - 180
-
-        def bearing_between(start, end):
-            longitude_delta = radians(end["lon"] - start["lon"])
-            latitude_start = radians(start["lat"])
-            latitude_end = radians(end["lat"])
-            bearing_y = sin(longitude_delta) * cos(latitude_end)
-            bearing_x = (
-                cos(latitude_start) * sin(latitude_end)
-                - sin(latitude_start) * cos(latitude_end) * cos(longitude_delta)
-            )
-            return degrees(atan2(bearing_y, bearing_x)) % 360
-
-        def average_position(points):
-            return {
-                "lat": sum(point["lat"] for point in points) / len(points),
-                "lon": sum(point["lon"] for point in points) / len(points),
-            }
-
-        def average_bearing(points):
-            bearings = [
-                bearing_between(start, end)
-                for start, end in zip(points, points[1:])
-                if (start["lat"], start["lon"]) != (end["lat"], end["lon"])
-            ]
-            if not bearings:
-                return None
-            return normalize_bearing(degrees(atan2(
-                sum(sin(radians(value)) for value in bearings),
-                sum(cos(radians(value)) for value in bearings),
-            )))
-
         trajectory_matches = []
         for endpoint, points in (
             ("start", self.geometry[:3]),
             ("end", self.geometry[-3:]),
         ):
-            bearing = average_bearing(points)
+            bearing = self.average_bearing(points)
             if bearing is None:
                 continue
             if endpoint == "start":
-                bearing = normalize_bearing(bearing + 180)
-            trajectory_matches.append((endpoint, average_position(points), bearing))
+                bearing = self.to_signed_bearing(bearing + 180)
+            trajectory_matches.append((endpoint, self.average_position(points), bearing))
 
         if len(trajectory_matches) != 2:
             if add_to_observations:
@@ -263,31 +328,27 @@ class Clip(Trajectory):
             return "straight"
 
         geod = pyproj.Geod(ellps="WGS84")
-        event_matches = []
-        for intersection_match in self.get_turn_intersections(turn_events):
-            turning_point = intersection_match["turning_point"]
-            legs = intersection_match["legs"]
-            candidates = {"start": [], "end": []}
+        
+        turn_match = self.get_turn_intersection(turn_events, window_size=window_size, angle_threshold=angle_threshold, min_velocity=min_velocity)
+        turning_point = turn_match.get_node(consolidated=False) if turn_match else None
+        #Check, which leg will match the trajectory start and end points best, based on angle and distance to the trajectory points
+        turn_event_match = None #event match means a detecterd matching turn event
+        if turn_match:
+            candidates = {"start": [], "end": []} #candidates for legs matching start and end of trajectory
+            legs = turn_match.get_legs()
+            for leg in legs:
+                leg_bearing = leg[2].get("bearing")
+                leg_bearing = self.to_signed_bearing(float(leg_bearing))
+                node = turn_match.get_node(consolidated=False)
 
-            for orig_id, other, data in legs:
-                leg_bearing = data.get("bearing")
-                if leg_bearing is None:
-                    start_node = self.intersection_graph.nodes[orig_id]
-                    end_node = self.intersection_graph.nodes[other]
-                    leg_bearing = bearing_between(
-                        {"lat": start_node["y"], "lon": start_node["x"]},
-                        {"lat": end_node["y"], "lon": end_node["x"]},
-                    )
-                leg_bearing = normalize_bearing(float(leg_bearing))
-                node = self.intersection_graph.nodes[orig_id]
                 for endpoint, position, trajectory_bearing in trajectory_matches:
-                    angle_difference = abs(normalize_bearing(
+                    angle_difference = abs(self.to_signed_bearing(
                         leg_bearing - trajectory_bearing
                     ))
                     #if angle difference > 90, revert the leg bearing to the opposite direction and recalculate
                     if angle_difference > 90:
-                        leg_bearing = normalize_bearing(leg_bearing + 180)
-                        angle_difference = abs(normalize_bearing(
+                        leg_bearing = self.to_signed_bearing(leg_bearing + 180)
+                        angle_difference = abs(self.to_signed_bearing(
                             leg_bearing - trajectory_bearing
                         ))
                     _, _, distance = geod.inv(
@@ -299,238 +360,73 @@ class Clip(Trajectory):
                         "leg_bearing": leg_bearing,
                     })
 
-            if not candidates["start"] or not candidates["end"]:
-                continue
-            best_start = min(
-                candidates["start"],
-                key=lambda match: (match["angle_difference"], match["distance_m"]),
-            )
-            best_end = min(
-                candidates["end"],
-                key=lambda match: (match["angle_difference"], match["distance_m"]),
-            )
-            incoming_bearing = normalize_bearing(best_start["leg_bearing"] + 180)
-            turn_angle = normalize_bearing(best_end["leg_bearing"] - incoming_bearing)
-            leg_separation = abs(normalize_bearing(
-                best_end["leg_bearing"] - best_start["leg_bearing"]
-            ))
-            opposite_leg_deviation = abs(180 - leg_separation)
-            direction = (
-                "straight" if opposite_leg_deviation <= angle_threshold
-                else "right" if turn_angle > 0
-                else "left"
-            )
-            alignment_error = max(
-                best_start["angle_difference"], best_end["angle_difference"]
-            )
-            event_matches.append((
-                alignment_error,
-                best_start["distance_m"] + best_end["distance_m"],
-                direction,
-                turn_angle,
-                turning_point,
-            ))
-
-        if not event_matches:
-            intersection_match = self.get_turn_intersections(turn_events)[0]
-            turning_point = intersection_match["turning_point"]
-            change = turning_point["angle_change"]
-            match change:
-                case change if change > angle_threshold:
-                    direction = "right"
-                case change if change < -angle_threshold:
-                    direction = "left"
-                case _:
-                    direction = "straight"
+            #compare the leg-candidates bearing with trajectory
+            if candidates["start"] or not candidates["end"]:
+                best_start = min(
+                    candidates["start"],
+                    key=lambda match: (match["angle_difference"], match["distance_m"]),
+                )
+                best_end = min(
+                    candidates["end"],
+                    key=lambda match: (match["angle_difference"], match["distance_m"]),
+                )
+                incoming_bearing = self.to_signed_bearing(best_start["leg_bearing"] + 180)
+                turn_angle = self.to_signed_bearing(best_end["leg_bearing"] - incoming_bearing)
+                leg_separation = abs(self.to_signed_bearing(
+                    best_end["leg_bearing"] - best_start["leg_bearing"]
+                ))
+                opposite_leg_deviation = abs(180 - leg_separation)
+                direction = (
+                    "straight" if opposite_leg_deviation <= angle_threshold
+                    else "right" if turn_angle > 0
+                    else "left"
+                )
+                alignment_error = max(
+                    best_start["angle_difference"], best_end["angle_difference"]
+                )
+    
+                turn_event_match = {
+                    "alignment_error": alignment_error,
+                    "direction": direction,
+                    "turn_angle": turn_angle,
+                    "turning_point": turn_match.get_node(consolidated=False),
+                }
+        
+        if not turn_event_match:
+            #get turning point closest to Intersection node
+            direction = direction_from_angle_change(turning_point["angle_change"])
             if add_to_observations:
                 self.observations["turn_direction"] = direction
             return direction
-
-        alignment_error, _, direction, turn_angle, turning_point = min(
-            event_matches, key=lambda match: (match[0], match[1])
-        )
+        
+        #check alignment error and if it is too high: uncertain
+        alignment_error, direction, turn_angle, turning_point = turn_event_match.values()
         if alignment_error > 60:
             if add_to_observations:
                 self.uncertain = True
-            change = turning_point["angle_change"]
-            direction = "right" if change > 0 else "left"
+            direction = direction_from_angle_change(turning_point["angle_change"])
         if add_to_observations:
             self.observations["turn_direction"] = direction
         return direction
-
-    def get_turn_intersections(self, turn_events):
-        """Return likely intersection locations and legs for detected turn events."""
-        intersections = []
-        for event in turn_events:
-            turning_point = max(
-                event,
-                key=lambda point: abs(point.get("angle_change", 0)),
-            )
-            poi = shape({
-                "type": "Point",
-                "coordinates": (turning_point["lon"], turning_point["lat"]),
-            })
-            intersections.append({
-                "turning_point": turning_point,
-                "poi": poi,
-                "legs": self.get_intersection_legs(poi),
-            })
-
-        intersections.sort(
-            key=lambda match: abs(match["turning_point"].get("angle_change", 0)),
-            reverse=True,
-        )
-        return intersections
 
     def infer_intensity(self, window_size=7, angle_threshold=20, min_velocity=5, add_to_observations=True):
         if not self.consolidated_graph or not self.intersection_graph:
             raise Exception("Intersection graphs not set.")
 
-        highway_types = set()
-
-        def add_leg_highways(legs):
-            for _, _, data in legs:
-                highway = data.get("highway")
-                if highway is None:
-                    continue
-                if isinstance(highway, (list, tuple, set)):
-                    highway_types.update(str(value) for value in highway if value)
-                else:
-                    highway_types.add(str(highway))
-
-        if not self.geometry:
-            return highway_types
-
-        self.moving_window_heading_change(window_size=window_size)
-        turn_events = self.detect_turns(
-            angle_threshold=angle_threshold,
-            min_velocity=min_velocity,
-        )
-
-        if turn_events:
-            intersection_match = self.get_turn_intersections(turn_events)[0]
-            add_leg_highways(intersection_match["legs"])
-        else:
-            def normalize_bearing(bearing):
-                return (float(bearing) + 180) % 360 - 180
-
-            def bearing_difference(first, second):
-                difference = abs(normalize_bearing(first - second))
-                return min(difference, 180 - difference)
-
-            def nearest_trajectory_point(point):
-                nearest = None
-                nearest_distance = float("inf")
-                geod = pyproj.Geod(ellps="WGS84")
-                for trajectory_point in self.geometry:
-                    if (
-                        trajectory_point.get("lat") is None
-                        or trajectory_point.get("lon") is None
-                    ):
-                        continue
-                    _, _, distance = geod.inv(
-                        point.x,
-                        point.y,
-                        trajectory_point["lon"],
-                        trajectory_point["lat"],
-                    )
-                    if distance < nearest_distance:
-                        nearest = trajectory_point
-                        nearest_distance = distance
-                return nearest
-
-            line_coordinates = [
-                (point["lon"], point["lat"])
-                for point in self.geometry
-                if point.get("lon") is not None and point.get("lat") is not None
-            ]
-            if len(line_coordinates) < 2:
-                return highway_types
-
-            trajectory = shapely.geometry.LineString(line_coordinates)
-            buffer_g = self.transform(
-                shapely.buffer(
-                    self.transform(trajectory, 4326, 3857),
-                    distance=25,
-                ),
-                3857,
-                4326,
-            )
-
-            consolidated_g = self.consolidated_graph
-
-            visited_nodes = set()
-            for _, node in consolidated_g.nodes(data=True):
-                if node.get("x") is None or node.get("y") is None:
-                    continue
-
-                node_point = shapely.geometry.Point(node["x"], node["y"])
-                if not buffer_g.covers(node_point):
-                    continue
-
-                for orig_id, other, data in self.get_intersection_legs(node_point):
-                    leg_key = tuple(sorted((orig_id, other)))
-                    if leg_key in visited_nodes:
-                        continue
-
-                    visited_nodes.add(leg_key)
-                    highway = data.get("highway")
-                    if highway is None:
-                        continue
-                    if isinstance(highway, (list, tuple, set)):
-                        highway_types.update(str(value) for value in highway if value)
-                    else:
-                        highway_types.add(str(highway))
-
-        INTENSITY_BY_HIGHWAY = {
-            "residential": 1,
-            "living_street": 1,
-            "service": 1,
-            "unclassified": 1,
-            "secondary": 2,
-            "tertiary": 2,
-            "trunk": 3,
-            "primary": 3,
-            "motorway": 3,
-        }
-
-        intensity = max(
-            (
-                INTENSITY_BY_HIGHWAY[highway]
-                for highway in highway_types
-                if highway in INTENSITY_BY_HIGHWAY
+        intersection = self.get_turn_intersection(
+            self.detect_turns(
+                angle_threshold=angle_threshold, min_velocity=min_velocity
             ),
-            default=None,
+            window_size=window_size, angle_threshold=angle_threshold, min_velocity=min_velocity
         )
+        if intersection is None:
+            if add_to_observations:
+                self.observations["intersection_intensity"] = None
+            return None
+
         if add_to_observations:
-            self.observations["intersection_intensity"] = intensity
-        return intensity
-        
-
-    def get_intersection_legs(self, poi):
-        consolidated_g = self.consolidated_graph
-        if consolidated_g is None or self.intersection_graph is None:
-            return []
-
-        node_id = osmnx.nearest_nodes(consolidated_g, X=poi.x, Y=poi.y)
-        orig_ids = consolidated_g.nodes[node_id].get("osmid_original", [])
-        if not isinstance(orig_ids, list):
-            orig_ids = [orig_ids]
-        orig_ids = [int(orig_id) for orig_id in orig_ids]
-        orig_set = set(orig_ids)
-
-        legs = []
-        exclude = ["path", "cycleway", "footway", "steps", "track"]
-        for orig_id in orig_ids:
-            if orig_id not in self.intersection_graph:
-                print(f"    Original node {orig_id} not found in intersection graph.")
-                continue
-            for u, v, key, data in self.intersection_graph.edges(orig_id, keys=True, data=True):
-                other = v if u == orig_id else u
-                if other in orig_set or data.get("highway") in exclude:
-                    continue
-                legs.append((orig_id, other, data))
-        return legs
+            self.observations["intersection_intensity"] = intersection.get_intensity()
+        return intersection.get_intensity()
 
     def set_intersection_graphs(self, path_graph=None, path_consolidated=None, buffer=300, graph=None, consolidated=None):
         # get buffer around clip maneuver geometry
