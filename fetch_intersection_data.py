@@ -234,6 +234,17 @@ def main():
             print(f"Error getting intersection intensity for clip \"{clip.oid}\": {e}")
             traceback.print_exc()
 
+    log("- getting leg counts for clips...")
+    for clip in tqdm(clips.clips, disable=not verbose):
+        try:
+            legs = clip.get_turn_intersection(
+                    window_size=7, angle_threshold=30, min_velocity=6
+                ).leg_count()
+            clip.observations["leg_count"] = legs
+        except Exception as e:
+            print(f"Error getting leg count for clip \"{clip.oid}\": {e}")
+            traceback.print_exc()
+
     log("- saving geojsons by day")
     dates = set()
     for clip in clips.clips:

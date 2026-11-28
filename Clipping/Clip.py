@@ -63,7 +63,8 @@ class Clip(Trajectory):
             "workdir",
             "verbose",
             'intersection_graph',
-            'consolidated_graph'
+            'consolidated_graph',
+            'intersection'
         ])
         return data
 
@@ -224,11 +225,12 @@ class Clip(Trajectory):
                     closest_dist = dist_m
                     intersection = node_id
             
-            return Intersection(
+            self.intersection = Intersection(
                 node_id=intersection,
                 original_graph=self.intersection_graph,
                 consolidated_graph=self.consolidated_graph
             )
+            return self.intersection 
 
         #for a straight, take the intersection with the highest intensity
         line_coordinates = [
@@ -261,6 +263,7 @@ class Clip(Trajectory):
                 highest_intensity = intensity
                 intersection = candidate
 
+        self.intersection = intersection
         return intersection
 
     def infer_turn_direction(self, window_size=7, angle_threshold=20, min_velocity=5, add_to_observations=True):
@@ -421,11 +424,11 @@ class Clip(Trajectory):
         )
         if intersection is None:
             if add_to_observations:
-                self.observations["intersection_intensity"] = None
+                self.observations["intensity"] = None
             return None
 
         if add_to_observations:
-            self.observations["intersection_intensity"] = intersection.get_intensity()
+            self.observations["intensity"] = intersection.get_intensity()
         return intersection.get_intensity()
 
     def set_intersection_graphs(self, path_graph=None, path_consolidated=None, buffer=300, graph=None, consolidated=None):
