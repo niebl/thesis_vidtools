@@ -45,8 +45,8 @@ class Clip(Trajectory):
         self.observations = observations or {}
         self.discard = discard
         self.uncertain = uncertain
-        self.intersection_graph = None
-        self.consolidated_graph = None
+        self.intersection_graph = intersection_graph
+        self.consolidated_graph = consolidated_graph
 
     @classmethod
     def from_dict(cls, data):
@@ -194,9 +194,6 @@ class Clip(Trajectory):
             return direction
 
         topology_graph = self.consolidated_graph
-        if topology_graph is None:
-            topology_graph = getattr(self, "intersection_topology", None)
-
         if topology_graph is None or self.intersection_graph is None:
             turning_point = max(
                 (point for event in turn_events for point in event),
@@ -267,15 +264,9 @@ class Clip(Trajectory):
 
         geod = pyproj.Geod(ellps="WGS84")
         event_matches = []
-        for event in turn_events:
-            turning_point = max(
-                event, key=lambda point: abs(point["angle_change"])
-            )
-            point_geom = shape({
-                "type": "Point",
-                "coordinates": (turning_point["lon"], turning_point["lat"]),
-            })
-            legs = self.get_intersection_legs(point_geom)
+        for intersection_match in self.get_turn_intersections(turn_events):
+            turning_point = intersection_match["turning_point"]
+            legs = intersection_match["legs"]
             candidates = {"start": [], "end": []}
 
             for orig_id, other, data in legs:
@@ -341,11 +332,8 @@ class Clip(Trajectory):
             ))
 
         if not event_matches:
-            turning_point = max(                
-                (point for event in turn_events for point in event),
-                turning_points,
-                key=lambda point: abs(point["angle_change"]),
-            )
+            intersection_match = self.get_turn_intersections(turn_events)[0]
+            turning_point = intersection_match["turning_point"]
             change = turning_point["angle_change"]
             match change:
                 case change if change > angle_threshold:
@@ -370,10 +358,157 @@ class Clip(Trajectory):
             self.observations["turn_direction"] = direction
         return direction
 
+    def get_turn_intersections(self, turn_events):
+        """Return likely intersection locations and legs for detected turn events."""
+        intersections = []
+        for event in turn_events:
+            turning_point = max(
+                event,
+                key=lambda point: abs(point.get("angle_change", 0)),
+            )
+            poi = shape({
+                "type": "Point",
+                "coordinates": (turning_point["lon"], turning_point["lat"]),
+            })
+            intersections.append({
+                "turning_point": turning_point,
+                "poi": poi,
+                "legs": self.get_intersection_legs(poi),
+            })
+
+        intersections.sort(
+            key=lambda match: abs(match["turning_point"].get("angle_change", 0)),
+            reverse=True,
+        )
+        return intersections
+
+    def infer_intensity(self, window_size=7, angle_threshold=20, min_velocity=5, add_to_observations=True):
+        if not self.consolidated_graph or not self.intersection_graph:
+            raise Exception("Intersection graphs not set.")
+
+        highway_types = set()
+
+        def add_leg_highways(legs):
+            for _, _, data in legs:
+                highway = data.get("highway")
+                if highway is None:
+                    continue
+                if isinstance(highway, (list, tuple, set)):
+                    highway_types.update(str(value) for value in highway if value)
+                else:
+                    highway_types.add(str(highway))
+
+        if not self.geometry:
+            return highway_types
+
+        self.moving_window_heading_change(window_size=window_size)
+        turn_events = self.detect_turns(
+            angle_threshold=angle_threshold,
+            min_velocity=min_velocity,
+        )
+
+        if turn_events:
+            intersection_match = self.get_turn_intersections(turn_events)[0]
+            add_leg_highways(intersection_match["legs"])
+        else:
+            def normalize_bearing(bearing):
+                return (float(bearing) + 180) % 360 - 180
+
+            def bearing_difference(first, second):
+                difference = abs(normalize_bearing(first - second))
+                return min(difference, 180 - difference)
+
+            def nearest_trajectory_point(point):
+                nearest = None
+                nearest_distance = float("inf")
+                geod = pyproj.Geod(ellps="WGS84")
+                for trajectory_point in self.geometry:
+                    if (
+                        trajectory_point.get("lat") is None
+                        or trajectory_point.get("lon") is None
+                    ):
+                        continue
+                    _, _, distance = geod.inv(
+                        point.x,
+                        point.y,
+                        trajectory_point["lon"],
+                        trajectory_point["lat"],
+                    )
+                    if distance < nearest_distance:
+                        nearest = trajectory_point
+                        nearest_distance = distance
+                return nearest
+
+            line_coordinates = [
+                (point["lon"], point["lat"])
+                for point in self.geometry
+                if point.get("lon") is not None and point.get("lat") is not None
+            ]
+            if len(line_coordinates) < 2:
+                return highway_types
+
+            trajectory = shapely.geometry.LineString(line_coordinates)
+            buffer_g = self.transform(
+                shapely.buffer(
+                    self.transform(trajectory, 4326, 3857),
+                    distance=25,
+                ),
+                3857,
+                4326,
+            )
+
+            consolidated_g = self.consolidated_graph
+
+            visited_nodes = set()
+            for _, node in consolidated_g.nodes(data=True):
+                if node.get("x") is None or node.get("y") is None:
+                    continue
+
+                node_point = shapely.geometry.Point(node["x"], node["y"])
+                if not buffer_g.covers(node_point):
+                    continue
+
+                for orig_id, other, data in self.get_intersection_legs(node_point):
+                    leg_key = tuple(sorted((orig_id, other)))
+                    if leg_key in visited_nodes:
+                        continue
+
+                    visited_nodes.add(leg_key)
+                    highway = data.get("highway")
+                    if highway is None:
+                        continue
+                    if isinstance(highway, (list, tuple, set)):
+                        highway_types.update(str(value) for value in highway if value)
+                    else:
+                        highway_types.add(str(highway))
+
+        INTENSITY_BY_HIGHWAY = {
+            "residential": 1,
+            "living_street": 1,
+            "service": 1,
+            "unclassified": 1,
+            "secondary": 2,
+            "tertiary": 2,
+            "trunk": 3,
+            "primary": 3,
+            "motorway": 3,
+        }
+
+        intensity = max(
+            (
+                INTENSITY_BY_HIGHWAY[highway]
+                for highway in highway_types
+                if highway in INTENSITY_BY_HIGHWAY
+            ),
+            default=None,
+        )
+        if add_to_observations:
+            self.observations["intersection_intensity"] = intensity
+        return intensity
+        
+
     def get_intersection_legs(self, poi):
         consolidated_g = self.consolidated_graph
-        if consolidated_g is None:
-            consolidated_g = getattr(self, "intersection_topology", None)
         if consolidated_g is None or self.intersection_graph is None:
             return []
 

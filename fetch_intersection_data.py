@@ -226,6 +226,14 @@ def main():
             print(f"Error detecting turns for clip \"{clip.oid}\": {e}")
             traceback.print_exc()
 
+    log("- getting intersection intensities for clips...")
+    for clip in tqdm(clips.clips, disable=not verbose):
+        try:
+            clip.infer_intensity(window_size=7, angle_threshold=30, min_velocity=6)
+        except Exception as e:
+            print(f"Error getting intersection intensity for clip \"{clip.oid}\": {e}")
+            traceback.print_exc()
+
     log("- saving geojsons by day")
     dates = set()
     for clip in clips.clips:
