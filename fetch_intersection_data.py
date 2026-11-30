@@ -204,6 +204,8 @@ def main():
     #print(f"Intersections found: {len(intersections)}")
     #print(intersections[["x", "y", "street_count"]].head())
 
+    #clips.clips = clips.clips[0:10]
+
     #set clip intersection graphs
     log("- setting clip intersection graphs...")
     for clip in tqdm(clips.clips, disable=not verbose):
@@ -237,13 +239,20 @@ def main():
     log("- getting leg counts for clips...")
     for clip in tqdm(clips.clips, disable=not verbose):
         try:
-            legs = clip.get_turn_intersection(
+            intersection = clip.get_turn_intersection(
                     window_size=7, angle_threshold=30, min_velocity=6
-                ).leg_count()
+                )
+            legs = intersection.leg_count() if intersection else None
             clip.observations["leg_count"] = legs
         except Exception as e:
             print(f"Error getting leg count for clip \"{clip.oid}\": {e}")
             traceback.print_exc()
+
+    log("- saving observations csv")
+    clip_observations = clips.to_csv()
+    output_path = Path(clips.workdir) / f"clips_turns_observations.csv"
+    with open(output_path,"w",encoding="utf-8") as f:
+        f.write(clip_observations)    
 
     log("- saving geojsons by day")
     dates = set()

@@ -33,6 +33,7 @@ class Clip(Trajectory):
             uncertain=False,
             parent=None,
             oid:str=None,
+            intersection:Intersection=None,
             intersection_graph:osmnx.graph=None,
             consolidated_graph:osmnx.graph=None
         ):
@@ -44,9 +45,10 @@ class Clip(Trajectory):
         self.files.append(end.path) if end.path != start.path else None
         self.videoclip = videoclip or ""
         self.geometry = geometry
-        self.observations = observations or {}
+        self.observations = observations or {"turn_direction": None, "intensity": None, "intersection_legs": None}
         self.discard = discard
         self.uncertain = uncertain
+        self.intersection = None
         self.intersection_graph = intersection_graph
         self.consolidated_graph = consolidated_graph
 
@@ -68,14 +70,45 @@ class Clip(Trajectory):
         ])
         return data
 
+    def to_csv_row(self, keys: list=None, delimiter: str=";"):
+        osmid_originals = self.intersection.get_osmid_originals() if self.intersection else None
+        if osmid_originals is not None and len(osmid_originals) > 1 and type(osmid_originals) != str:
+            osmid_originals = ",".join([str(osmid) for osmid in osmid_originals])
+        row_data = {
+            "clip_name": self.clip_name(),
+            "intersection_id": self.intersection.node_id if self.intersection else "NA",
+            "osmid_original": osmid_originals,
+            "clip_id": self.oid,
+            "start_file": Path(self.start.path),
+            "start_pos": self.start.pos,
+            "end_file": Path(self.end.path),
+            "end_pos": self.end.pos,
+            "duration": self.get_duration(),
+            "turn_direction": self.observations.get("turn_direction"),
+            "intensity": self.observations.get("intensity"),
+            "intersection_legs": self.observations.get("leg_count"),
+            "discard": self.discard,
+            "uncertain": self.uncertain,
+            "videoclip": self.videoclip,
+            "osm_link": self.intersection.get_osm_coords_link() if self.intersection else "NA"
+        }
+        row = []
+        for key in keys or row_data.keys():
+            row.append(str(row_data.get(key, "NA")))
+        return delimiter.join(row)
+
     def has_bookmarks(self):
         return (type(self.start) == Bookmark and type(self.end) == Bookmark)
+
+    def clip_name(self):
+        start = int(self.start.pos * 1000)/1000
+        return f"{Path(self.start.path).stem}_at_{start:.3f}s.mp4"
 
     def render_clip(self, output_path=None):
         source = list(map(lambda c: Path(c), self.files))
         start = int(self.start.pos * 1000)/1000
         output = Path(output_path) if output_path else (
-            Path(self.workdir) / f"{source[0].stem}_at_{start:.3f}s.mp4"
+            Path(self.workdir) / self.clip_name()
         )
         if output.exists():
             print(f"skipping {str(output)}. already exists")
@@ -175,13 +208,13 @@ class Clip(Trajectory):
             #get date from start bookmark
             return self.start.get_date()
 
-    def get_turn_intersection(self, turn_events, angle_threshold=20, min_velocity=5, window_size=7):
+    def get_turn_intersection(self, turn_events=None, angle_threshold=20, min_velocity=5, window_size=7):
         # decides on the relevant intersection for a turn event
         intersection = None
 
         #at a turn
         self.moving_window_heading_change(window_size=window_size)
-        turn_events = self.detect_turns(
+        turn_events = turn_events or self.detect_turns(
             angle_threshold=angle_threshold, min_velocity=min_velocity
         )
         event_changes = [
@@ -230,6 +263,7 @@ class Clip(Trajectory):
                 original_graph=self.intersection_graph,
                 consolidated_graph=self.consolidated_graph
             )
+            self.observations["intersection_legs"] = self.intersection
             return self.intersection 
 
         #for a straight, take the intersection with the highest intensity

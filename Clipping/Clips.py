@@ -49,6 +49,51 @@ class Clips(SerializableCollection):
         ])
         return data
 
+    def to_csv(
+        self,
+        rows="clips" #clips or intersections
+        ):
+        if rows == "clips":
+            return self.to_csv_clips()
+        elif rows == "intersections":
+            return self.to_csv_intersections()
+        else:
+            raise ValueError(f"Invalid rows argument: {rows}")
+
+    def to_csv_clips(self):
+        delimiter=";"
+        newline="\n"
+        if not self.clips:
+            return ""
+
+        header = [
+            "clip", 
+            "intersection_id", 
+            "file", 
+            "osmid_original", 
+            "osm_link",
+            "turn_direction", 
+            "intensity", 
+            "intersection_legs"
+            ]
+
+        keys = [
+            "clip_name", 
+            "intersection_id", 
+            "videoclip", 
+            "osmid_original", 
+            "osm_link",
+            "turn_direction", 
+            "intensity", 
+            "intersection_legs"
+            ]
+
+        rows = [clip.to_csv_row(keys=keys, delimiter=delimiter) for clip in self.clips]
+        return delimiter.join(header) + newline + newline.join(rows)
+
+    def to_csv_intersections(self):
+        pass
+
     def read_clips(self):
         clips = []
 

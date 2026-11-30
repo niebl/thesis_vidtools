@@ -32,9 +32,18 @@ class Intersection(Serializable):
         data = self._to_dict(exclude_keys=[
             "parent",
             "workdir",
-            "verbose"
+            "verbose",
+            "orig_g",
+            "cons_g",
         ])
         return data
+
+    def get_osm_coords_link(self):
+        lat = self.node.get("y")
+        lon = self.node.get("x")
+        if lat is None or lon is None:
+            raise Exception(f"Missing coordinates for node {self.node_id}")
+        return f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=19/{lat}/{lon}"
 
     def get_intensity(self, unfiltered=False):
         #INTENSITY OF 1-3
@@ -88,6 +97,11 @@ class Intersection(Serializable):
                 else:
                     leg_count += 1
         return math.ceil(leg_count)
+
+    def get_osmid_originals(self):
+        node = self.cons_g.nodes.get(self.node_id, {})
+        original_ids = node.get("osmid_original", [])
+        return original_ids
 
     def get_node(self, consolidated=False, init=False):
         if not init and self.node is not None:
