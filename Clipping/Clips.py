@@ -68,6 +68,7 @@ class Clips(SerializableCollection):
 
         header = [
             "clip", 
+            "clip_oid",
             "intersection_id", 
             "file", 
             "osmid_original", 
@@ -79,6 +80,7 @@ class Clips(SerializableCollection):
 
         keys = [
             "clip_name", 
+            "oid",
             "intersection_id", 
             "videoclip", 
             "osmid_original", 
@@ -274,8 +276,9 @@ class Clips(SerializableCollection):
             filter_function = lambda c: c
         clips = filter(filter_function, self.clips)
         features = []
-        for clip in clips:
+        for i, clip in enumerate(clips):
             feature = clip.geometry_geojson(human_readable)
+            feature["properties"]["index"] = i
             if skip_empty and not feature["geometry"]["coordinates"]:
                 continue
             features.append(feature)

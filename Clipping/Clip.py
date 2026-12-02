@@ -76,6 +76,7 @@ class Clip(Trajectory):
             osmid_originals = ",".join([str(osmid) for osmid in osmid_originals])
         row_data = {
             "clip_name": self.clip_name(),
+            "oid": self.oid,
             "intersection_id": self.intersection.node_id if self.intersection else "NA",
             "osmid_original": osmid_originals,
             "clip_id": self.oid,
@@ -90,7 +91,7 @@ class Clip(Trajectory):
             "discard": self.discard,
             "uncertain": self.uncertain,
             "videoclip": self.videoclip,
-            "osm_link": self.intersection.get_osm_coords_link() if self.intersection else "NA"
+            "osm_link": self.get_osm_link() or "NA"
         }
         row = []
         for key in keys or row_data.keys():
@@ -168,7 +169,18 @@ class Clip(Trajectory):
             return same_dir and direct_follow and duration_ok and self.has_bookmarks()
         except Exception as e: 
             print("clip invalid", e)
-            
+    
+    def get_osm_link(self):
+        if self.intersection:
+            return self.intersection.get_osm_coords_link()
+        else:
+            #centroid of trajectory
+            coords = [(point["lon"], point["lat"]) for point in self.geometry if point.get("lon") is not None and point.get("lat") is not None]
+            if not coords:
+                return None
+            centroid = shapely.geometry.MultiPoint(coords).centroid
+            return f"https://www.openstreetmap.org/?mlat={centroid.y}&mlon={centroid.x}&zoom=18"
+        return None
 
     def get_duration(self):
         if self.start.path == self.end.path:
@@ -273,29 +285,49 @@ class Clip(Trajectory):
             if point.get("lon") is not None and point.get("lat") is not None
         ]
         trajectory = shapely.geometry.LineString(line_coordinates)
-        buffer_g = self.transform(
-            shapely.buffer(
-                self.transform(trajectory, 4326, 3857),
-                distance=25,
-            ),
-            3857,
-            4326,
-        )
-        #look through all nodes in a buffer of 25 meters around traj
-        highest_intensity = 0
-        for osmid, node in self.consolidated_graph.nodes(data=True):
-            node_point = shapely.geometry.Point(node["x"], node["y"])
-            if not buffer_g.covers(node_point) or node.get("street_count", 0) <= 2:
-                continue
-            candidate = Intersection(
-                node_id=osmid,
-                original_graph=self.intersection_graph,
-                consolidated_graph=self.consolidated_graph
+
+        def get_candidate_node(buffer=25):
+            highest_intensity = 0
+            intersection = None
+            buffer_g = self.transform(
+                shapely.buffer(
+                    self.transform(trajectory, 4326, 3857),
+                    distance=buffer,
+                ),
+                3857,
+                4326,
             )
-            intensity = candidate.get_intensity(unfiltered=True)
-            if intensity > highest_intensity:
-                highest_intensity = intensity
-                intersection = candidate
+            try:
+                truncated_graph = osmnx.truncate.truncate_graph_polygon(
+                    self.consolidated_graph, buffer_g, truncate_by_edge=True
+                )
+            except ValueError as e:
+                return None
+            for osmid, node in truncated_graph.nodes(data=True):
+                #this sometimes ends with no intersections found
+                if osmid == "1924" or osmid == 1924:
+                    print("beakpoint")
+                node_point = shapely.geometry.Point(node["x"], node["y"])
+                if node.get("street_count", 0) <= 2:
+                    continue
+                candidate = Intersection(
+                    node_id=osmid,
+                    original_graph=self.intersection_graph,
+                    consolidated_graph=self.consolidated_graph
+                )
+                intensity = candidate.get_intensity(unfiltered=True)
+                if intensity > highest_intensity:
+                    highest_intensity = intensity
+                    intersection = candidate
+            return intersection
+
+        #look through all nodes in a buffer of 20 meters. expand by 5 every time until an intersection is found or a max buffer of 30 meters is reached
+        buffer = 20
+        while buffer <= 300:
+            intersection = get_candidate_node(buffer=buffer)
+            if intersection is not None:
+                break
+            buffer += 5
 
         self.intersection = intersection
         return intersection

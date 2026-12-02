@@ -104,7 +104,7 @@ def main():
 
     start = time.time()
     verbose = True    
-    def log(*args, end="\n"):
+    def log(*args, end="\n", verbose=verbose):
         current = time.time()
         runtime = math.floor( (current - start) * 1000 )
         runtime = str(f"{runtime:,d}").rjust(13," ") + "ms"
@@ -204,7 +204,7 @@ def main():
     #print(f"Intersections found: {len(intersections)}")
     #print(intersections[["x", "y", "street_count"]].head())
 
-    #clips.clips = clips.clips[0:10]
+    #clips.clips = clips.clips[0:60]
 
     #set clip intersection graphs
     log("- setting clip intersection graphs...")
@@ -219,33 +219,59 @@ def main():
             print(f"Error setting intersection graphs for clip \"{clip.oid}\": {e}")
             traceback.print_exc()
     log(" ")
+    log("   - infer node at turn for clips...")
+    for clip in tqdm(clips.clips, disable=not verbose):
+        try:
+            clip.get_turn_intersection(
+                window_size=7, angle_threshold=30, min_velocity=6
+            )
+        except Exception as e:
+            log(f"! Error inferring turn node for clip \"{clip.oid}\": {e}")
+            traceback.print_exc()
+            print(clip.oid)
+            #exit()
+
+    #count clips where intersection graph is None
+    n_none = sum(1 for clip in clips.clips if clip.intersection_graph is None)
+    if n_none > 0:
+        log(f"! {n_none} clips have no consolidated intersection graph.", verbose=True)
+    n_none = sum(1 for clip in clips.clips if clip.consolidated_graph is None)
+    if n_none > 0:
+        log(f"! {n_none} clips have no intersection graph.", verbose=True)
+
+    verbose = False
     log("- finished setting clip intersection graphs!")
     log("- detect viable turns in clips...")
     for clip in tqdm(clips.clips, disable=not verbose):
         try:
             clip.infer_turn_direction(window_size=7, angle_threshold=30, min_velocity=6)
         except Exception as e:
-            print(f"Error detecting turns for clip \"{clip.oid}\": {e}")
+            log(f"! Error detecting turns for clip \"{clip.oid}\": {e}")
             traceback.print_exc()
 
     log("- getting intersection intensities for clips...")
+    failed_clips = []
     for clip in tqdm(clips.clips, disable=not verbose):
         try:
             clip.infer_intensity(window_size=7, angle_threshold=30, min_velocity=6)
         except Exception as e:
-            print(f"Error getting intersection intensity for clip \"{clip.oid}\": {e}")
+            log(f"! Error getting intersection intensity for clip \"{clip.oid}\": {e}")
+            failed_clips.append(clip.oid)
             traceback.print_exc()
+    if len(failed_clips) > 0:
+        log(f"- {len(failed_clips)} clips failed to get intersection intensity: {failed_clips}", verbose=True)
 
     log("- getting leg counts for clips...")
     for clip in tqdm(clips.clips, disable=not verbose):
         try:
+            #this fails when no turn is detected
             intersection = clip.get_turn_intersection(
                     window_size=7, angle_threshold=30, min_velocity=6
                 )
             legs = intersection.leg_count() if intersection else None
             clip.observations["leg_count"] = legs
         except Exception as e:
-            print(f"Error getting leg count for clip \"{clip.oid}\": {e}")
+            log(f"! Error getting leg count for clip \"{clip.oid}\": {e}")
             traceback.print_exc()
 
     log("- saving observations csv")
@@ -262,6 +288,7 @@ def main():
                 if not clip.validate():
                     continue
             except Exception as e:
+                log(f"! Error validating clip \"{clip.oid}\": {e}")
                 print(e)
                 continue
             date = clip.get_date()
@@ -286,8 +313,8 @@ def main():
         with open(output_path, "w") as f:
             json.dump(feature_collection, f)
 
-    log("- writing clips json")
-    clips.save_clip_data(Path.home() / "Projects/Bike Footage/clips_zurich/clips_turns.json")
+    #log("- writing clips json")
+    #clips.save_clip_data(Path.home() / "Projects/Bike Footage/clips_zurich/clips_turns.json")
 
 if __name__ == "__main__":
     main()

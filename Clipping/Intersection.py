@@ -11,7 +11,7 @@ class Intersection(Serializable):
     def __init__(self, node_id, original_graph=None, consolidated_graph=None, node=None, edges=None, 
             workdir=DEFAULT_WORKDIR, parent=None, oid=None
             ):
-        print(node_id, original_graph, consolidated_graph, node, edges)
+        #print(node_id, original_graph, consolidated_graph, node, edges)
         super().__init__(workdir=workdir, parent=parent, oid=oid)
         if((not original_graph or not consolidated_graph) and (not node or not edges)):
             raise Exception("missing arguments for initialization")
@@ -96,7 +96,8 @@ class Intersection(Serializable):
                     leg_count += 0.5
                 else:
                     leg_count += 1
-        return math.ceil(leg_count)
+        return leg_count
+        #return math.ceil(leg_count)
 
     def get_osmid_originals(self):
         node = self.cons_g.nodes.get(self.node_id, {})
