@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "Clips.schema.json",
+  "title": "Clips serialization",
+  "description": "JSON serialization produced by Clips.to_dict() and parsed by Clips.from_dict().",
+  "type": "object",
+  "required": ["workdir", "oid", "parent", "peers", "tracks", "clips", "bookmarks"],
+  "additionalProperties": false,
+  "properties": {
+    "workdir": {
+      "type": ["string", "null"]
+    },
+    "oid": {
+      "$ref": "#/$defs/oid"
+    },
+    "parent": {
+      "type": "null"
+    },
+    "peers": {
+      "$ref": "#/$defs/PeerMap"
+    },
+    "tracks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Track"
+      }
+    },
+    "clips": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Clip"
+      }
+    },
+    "bookmarks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Bookmark"
+      }
+    }
+  },
+  "$defs": {
+    "oid": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 10
+    },
+    "PeerMap": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "$ref": "#/$defs/oid"
+          }
+        ]
+      }
+    },
+    "Bookmark": {
+      "type": "object",
+      "required": ["oid", "path", "pos", "name", "ver"],
+      "additionalProperties": false,
+      "properties": {
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "path": {
+          "type": "string"
+        },
+        "pos": {
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ver": {
+          "type": "integer"
+        }
+      }
+    },
+    "Clip": {
+      "type": "object",
+      "required": ["oid", "peers", "start", "end", "videoclip", "geometry", "observations", "discard", "uncertain"],
+      "additionalProperties": false,
+      "properties": {
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "peers": {
+          "$ref": "#/$defs/PeerMap"
+        },
+        "start": {
+          "$ref": "#/$defs/Bookmark"
+        },
+        "end": {
+          "$ref": "#/$defs/Bookmark"
+        },
+        "videoclip": {
+          "type": "string"
+        },
+        "geometry": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TrajectoryPoint"
+              }
+            }
+          ]
+        },
+        "observations": {
+          "type": "object",
+          "properties": {
+            "turn_direction": {
+              "type": ["string", "null"]
+            },
+            "intensity": {
+              "type": ["integer", "null"]
+            },
+            "intersection_legs": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/Intersection"
+                }
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "discard": {
+          "type": "boolean"
+        },
+        "uncertain": {
+          "type": "boolean"
+        }
+      }
+    },
+    "TrajectoryPoint": {
+      "type": "object",
+      "required": ["time", "lat", "lon"],
+      "properties": {
+        "time": {
+          "type": ["number", "null"]
+        },
+        "lat": {
+          "type": ["number", "null"]
+        },
+        "lon": {
+          "type": ["number", "null"]
+        },
+        "ele": {
+          "type": ["number", "null"]
+        },
+        "dist": {
+          "type": ["number", "null"]
+        },
+        "dur": {
+          "type": ["number", "null"]
+        },
+        "vel": {
+          "type": ["number", "null"]
+        },
+        "orient": {
+          "type": ["number", "null"]
+        }
+      },
+      "additionalProperties": true
+    },
+    "Intersection": {
+      "type": "object",
+      "required": ["oid", "peers", "node_id", "node", "legs"],
+      "additionalProperties": false,
+      "properties": {
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "peers": {
+          "$ref": "#/$defs/PeerMap"
+        },
+        "node_id": {
+          "type": ["integer", "string", "null"]
+        },
+        "node": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "legs": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [
+              {"type": ["integer", "string"]},
+              {"type": ["integer", "string"]},
+              {"type": "object"}
+            ],
+            "minItems": 3,
+            "maxItems": 3
+          }
+        }
+      }
+    },
+    "Track": {
+      "type": "object",
+      "required": ["workdir", "oid", "peers", "geometry", "track", "videos"],
+      "additionalProperties": false,
+      "properties": {
+        "workdir": {
+          "type": ["string", "null"]
+        },
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "peers": {
+          "$ref": "#/$defs/PeerMap"
+        },
+        "geometry": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TrajectoryPoint"
+              }
+            }
+          ]
+        },
+        "track": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TrajectoryPoint"
+          }
+        },
+        "videos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Video"
+          }
+        }
+      }
+    },
+    "Video": {
+      "type": "object",
+      "required": ["workdir", "oid", "path", "offset", "duration", "start_timestamp", "peers"],
+      "additionalProperties": false,
+      "properties": {
+        "workdir": {
+          "type": ["string", "null"]
+        },
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "path": {
+          "type": "string"
+        },
+        "offset": {
+          "type": ["number", "null"]
+        },
+        "duration": {
+          "type": ["number", "null"]
+        },
+        "start_timestamp": {
+          "type": ["number", "null"]
+        },
+        "peers": {
+          "type": "object",
+          "required": ["prev_vid", "next_vid"],
+          "additionalProperties": false,
+          "properties": {
+            "prev_vid": {
+              "oneOf": [
+                {"type": "null"},
+                {"$ref": "#/$defs/oid"}
+              ]
+            },
+            "next_vid": {
+              "oneOf": [
+                {"type": "null"},
+                {"$ref": "#/$defs/oid"}
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

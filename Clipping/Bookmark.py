@@ -1,4 +1,7 @@
 from pathlib import Path
+import re
+from datetime import datetime, date
+from zoneinfo import ZoneInfo
 if __package__:
     from .Serializable import Serializable, SerializableCollection
 else:
@@ -16,9 +19,20 @@ class Bookmark(Serializable):
         data = self._to_dict(exclude_keys=[
             "workdir",
             "parent",
-            "verbose"
+            "verbose",
+            "peers"
         ])
         return data
+    
+    def get_date(self):
+        filename = Path(self.path).stem
+        title_stamp = re.search(r"\d+", filename).group()
+        if len(title_stamp) != 14:
+            #something went wrong
+            raise Exception(f"filename contains wrong timestamp: {filename}")
+            return None
+        time = datetime.strptime(title_stamp, '%Y%m%d%H%M%S').replace(tzinfo=ZoneInfo("Europe/Berlin"))
+        return date.fromtimestamp(time.timestamp())
 
     def update_filename(self):
         #name = filename @ HH:MM:SS.ms

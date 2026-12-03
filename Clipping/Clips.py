@@ -3,11 +3,13 @@ if __package__:
     from .Serializable import Serializable, SerializableCollection
     from .Tracks import Track, Video
     from .Clip import Clip
+    from .Trajectory import GeometryType
 else:
     from Bookmarks import Bookmarks, Bookmark
     from Serializable import Serializable, SerializableCollection
     from Tracks import Track, Video
     from Clip import Clip
+    from Trajectory import GeometryType
 from pathlib import Path
 import json
 import traceback
@@ -45,6 +47,53 @@ class Clips(SerializableCollection):
             "verbose"
         ])
         return data
+
+    def to_csv(
+        self,
+        rows="clips" #clips or intersections
+        ):
+        if rows == "clips":
+            return self.to_csv_clips()
+        elif rows == "intersections":
+            return self.to_csv_intersections()
+        else:
+            raise ValueError(f"Invalid rows argument: {rows}")
+
+    def to_csv_clips(self):
+        delimiter=";"
+        newline="\n"
+        if not self.clips:
+            return ""
+
+        header = [
+            "clip", 
+            "clip_oid",
+            "intersection_id", 
+            "file", 
+            "osmid_original", 
+            "osm_link",
+            "turn_direction", 
+            "intensity", 
+            "intersection_legs"
+            ]
+
+        keys = [
+            "clip_name", 
+            "oid",
+            "intersection_id", 
+            "videoclip", 
+            "osmid_original", 
+            "osm_link",
+            "turn_direction", 
+            "intensity", 
+            "intersection_legs"
+            ]
+
+        rows = [clip.to_csv_row(keys=keys, delimiter=delimiter) for clip in self.clips]
+        return delimiter.join(header) + newline + newline.join(rows)
+
+    def to_csv_intersections(self):
+        pass
 
     def read_clips(self):
         clips = []
@@ -110,8 +159,8 @@ class Clips(SerializableCollection):
                 video.offset = video.get_offset() #get offset, in case it doesnt start at 001
             # assign next and prev, infer timestamps and offset
             else:
-                videos[i-1].next_vid = video
-                video.prev_vid = videos[i-1]
+                videos[i-1].peers["next_vid"] = video
+                video.peers["prev_vid"] = videos[i-1]
                 video.timestamp = video.get_timestamp()
                 video.offset = video.get_offset()
 
@@ -121,12 +170,12 @@ class Clips(SerializableCollection):
                 self.log(parent_track[0]["time"], parent_track[-1]["time"], video)
                 video.parent = parent_track
                 parent_track.videos.append(video)
-                
+             
     def get_track_for_timestamp(self, ts):
         if not self.tracks:
             return None
         results = list(filter(
-            lambda t: t.contains_time(ts), 
+            lambda t: t.contains_timestamp(ts), 
             self.tracks
         ))
         if len(results) == 1:
@@ -152,10 +201,10 @@ class Clips(SerializableCollection):
             if start_video and end_video:
                 start_offset = start_video.get_offset() or 0
                 end_offset = end_video.get_offset() or 0
-                if (track.contains_time(start_video.get_timestamp() - start_offset) or 
-                    track.contains_time(end_video.get_timestamp() - end_offset) or
-                    track.contains_time(start_video.get_timestamp() + start_video.get_duration() - start_offset) or
-                    track.contains_time(end_video.get_timestamp() + end_video.get_duration() - end_offset)
+                if (track.contains_timestamp(start_video.get_timestamp() - start_offset) or 
+                    track.contains_timestamp(end_video.get_timestamp() - end_offset) or
+                    track.contains_timestamp(start_video.get_timestamp() + start_video.get_duration() - start_offset) or
+                    track.contains_timestamp(end_video.get_timestamp() + end_video.get_duration() - end_offset)
                     ):
                     return track 
         return None
@@ -221,22 +270,18 @@ class Clips(SerializableCollection):
             return False
         return True
 
-    def geometry_geojson(self, filter_function:function=None, name:String=None, human_readable=False, skip_empty=False):
+    def geometry_geojson(self, filter_function:function=None, name:String=None, human_readable=False, skip_empty=False, geom_type:GeometryType=GeometryType.LineString):
         if not filter_function:
             filter_function = lambda c: c
         clips = filter(filter_function, self.clips)
         features = []
-        for clip in clips:
-            geometry = clip.geometry_geojson(human_readable)
-            if skip_empty and not geometry["coordinates"]:
+        for i, clip in enumerate(clips):
+            feature = clip.geometry_geojson(human_readable)
+            feature["properties"]["index"] = i
+            if skip_empty and not feature["geometry"]["coordinates"]:
                 continue
-            feature = {"type": "Feature", "geometry": geometry, "properties": geometry["properties"]}
-            geometry.pop("properties")
             features.append(feature)
-        return {
-            "type": "FeatureCollection",
-            "features": features
-        }
+        return {"type": "FeatureCollection","features": features}
 
 def main():
     bookmarks = Bookmarks(Path.home() / "Projects/Bike Footage/bookmarker.json")
