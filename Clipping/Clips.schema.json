@@ -81,7 +81,7 @@
     },
     "Clip": {
       "type": "object",
-      "required": ["oid", "peers", "start", "end", "videoclip", "geometry", "observations", "discard", "uncertain"],
+      "required": ["oid", "peers", "start", "end", "videoclip", "geometry", "observations", "discard", "uncertain", "clip_detections"],
       "additionalProperties": false,
       "properties": {
         "oid": {
@@ -139,7 +139,84 @@
         },
         "uncertain": {
           "type": "boolean"
+        },
+        "clip_detections": {
+          "$ref": "#/$defs/ClipDetections"
         }
+      }
+    },
+    "ClipDetections": {
+      "type": "object",
+      "required": ["oid", "done", "detection_frames"],
+      "additionalProperties": false,
+      "properties": {
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "done": {
+          "type": "boolean"
+        },
+        "detection_frames": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/DetectionFrame"
+          }
+        }
+      }
+    },
+    "DetectionFrame": {
+      "type": "object",
+      "required": ["oid", "frame_number", "detections"],
+      "additionalProperties": false,
+      "properties": {
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "frame_number": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "detections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Detection"
+          }
+        }
+      }
+    },
+    "Detection": {
+      "type": "object",
+      "required": ["oid", "bbox", "label", "confidence"],
+      "additionalProperties": false,
+      "properties": {
+        "oid": {
+          "$ref": "#/$defs/oid"
+        },
+        "bbox": {
+          "$ref": "#/$defs/BoundingBox"
+        },
+        "label": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "BoundingBox": {
+      "type": "object",
+      "required": ["x1", "y1", "x2", "y2"],
+      "additionalProperties": false,
+      "properties": {
+        "x1": {"type": "number"},
+        "y1": {"type": "number"},
+        "x2": {"type": "number"},
+        "y2": {"type": "number"}
       }
     },
     "TrajectoryPoint": {

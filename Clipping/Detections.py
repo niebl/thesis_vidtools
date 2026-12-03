@@ -20,9 +20,10 @@ from tqdm import tqdm
 class ClipDetections(SerializableCollection):
     items_attribute = "detection_frames"
 
-    def __init__(self, parent: Clip = None, detection_frames={}, oid=None):
+    def __init__(self, parent: Clip = None, detection_frames={}, oid=None, done=False):
         super().__init__(parent=parent, oid=oid, items_attribute=self.items_attribute)
         self.detection_frames = detection_frames
+        self.done = done
 
     def __tostr__(self):
         return json.dumps({
@@ -38,7 +39,7 @@ class ClipDetections(SerializableCollection):
             frame_number = int(frame_number)
             detection_frame = DetectionFrame.from_dict(frame_data)
             detection_frames[frame_number] = detection_frame
-        clip_detections = cls(parent=None, detection_frames=detection_frames, oid=oid)
+        clip_detections = cls(parent=None, detection_frames=detection_frames, oid=oid, done=data.get("done", False))
         for detection_frame in clip_detections.detection_frames.values():
             detection_frame.parent = clip_detections
         return clip_detections
@@ -51,14 +52,18 @@ class ClipDetections(SerializableCollection):
             str(frame_number): detection_frame.to_dict()
             for frame_number, detection_frame in self.detection_frames.items()
         }
+        data["done"] = self.done
         return data
 
     def run_detections(self, frames=None):
+        if self.done:
+            return self.detection_frames
         frames = frames or self.parent.clip_to_frames()
         frame_detections = []
         self.run_licenseplate_detections(frames=frames)
         self.run_face_detections(frames=frames)
-        return frame_detections
+        self.done = True
+        return self.detection_frames
 
     def run_licenseplate_detections(self, frames=None):
         detector = create_detector("yolo-v9-t-640-license-plate-end2end")

@@ -30,6 +30,7 @@ def detection_frame_data(detection_data):
 def clip_detections_data(detection_frame_data):
     return {
         "oid": "test_oid03",
+        "done": False,
         "detection_frames": {"42": detection_frame_data},
     }
 
@@ -86,6 +87,7 @@ class TestDetections:
 
         restored = ClipDetections.from_dict(serialized)
         assert restored.oid == clip_detections_data["oid"]
+        assert restored.done is clip_detections_data["done"]
         assert len(restored.detection_frames) == 1
         restored_frame = restored.detection_frames[42]
         assert isinstance(restored_frame, DetectionFrame)

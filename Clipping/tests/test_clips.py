@@ -22,6 +22,7 @@ CLIPS_FIXTURE = """{\"workdir\": \"/home/user/Projects/Videos\", \"clips\":[{\"s
 CLIP_FIXTURE = "{\"start\": {\"pos\": 65.2692, \"name\": \"DJI_806_0009_D_002.mp4 @ 00:01:05.269\", \"ver\": 2, \"path\": \"/home/user/Projects/Videos/DJI_806_0009_D_002.mp4\"}, \"end\": {\"pos\": 87.520767, \"name\": \"DJI_806_0009_D_002.mp4 @ 00:01:27.520\", \"ver\": 2, \"path\": \"/home/user/Projects/Videos/DJI_806_0009_D_002.mp4\"}, \"videoclip\": \"/home/user/Projects/Videos/DJI_806_0009_D_002_at_65.269s.mp4\", \"geometry\": null, \"observations\": {}, \"discard\": false, \"uncertain\": false}"
 CLIP_DETECTIONS_FIXTURE = {
     "oid": "clipdet001",
+    "done": False,
     "detection_frames": {
         "42": {
             "frame_number": 42,
@@ -62,7 +63,13 @@ CLIPS_FIXTURE = json.dumps({
             "start": {**clip["start"], "oid": f"bkmark-{index * 2 - 1:03d}"},
             "end": {**clip["end"], "oid": f"bkmark-{index * 2:03d}"},
             "clip_detections": (
-                CLIP_DETECTIONS_FIXTURE if index == 1 else {"detection_frames": []}
+                CLIP_DETECTIONS_FIXTURE
+                if index == 1
+                else {
+                    "oid": f"clipdet{index:03d}",
+                    "done": False,
+                    "detection_frames": {},
+                }
             ),
         }
         for index, clip in enumerate(json.loads(CLIPS_FIXTURE)["clips"], start=1)
@@ -244,8 +251,11 @@ class TestClip:
     def detection_conditions(clip, fixture=CLIP_DETECTIONS_FIXTURE):
         assert isinstance(clip.clip_detections, ClipDetections)
         assert clip.clip_detections.parent is clip
+        assert clip.clip_detections.done == fixture.get("done", False)
+        assert set(map(str, clip.clip_detections.detection_frames)) == set(fixture["detection_frames"])
 
-        for frame, frame_data in zip(clip.clip_detections.detection_frames, fixture["detection_frames"]):
+        for frame_number, frame_data in fixture["detection_frames"].items():
+            frame = clip.clip_detections.detection_frames[int(frame_number)]
             assert isinstance(frame, DetectionFrame)
             assert frame.parent is clip.clip_detections
             assert frame.frame_number == frame_data["frame_number"]

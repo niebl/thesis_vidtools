@@ -32,13 +32,14 @@ def main():
         print(f"Error relinking clips. tracks and videos will not be usable: {e}")
         clips.tracks = []
 
-    clips.clips = clips.clips[:15]
+    #clips.clips = clips.clips[:15]
 
     #run detections on all clips
     log(f"- running detections")
     for clip in clips.clips:
         log(f"- running detections on clip {clip.clip_name()}...")
         clip.run_detections()
+        clips.save_to_file(WORKDIR / "clips_zurich/clips.json", verbose=True)
 
 if __name__ == "__main__":
     import onnxruntime as ort

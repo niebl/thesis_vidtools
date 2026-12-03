@@ -39,8 +39,9 @@ class Clip(Trajectory):
             parent=None,
             oid:str=None,
             intersection:Intersection=None,
+            clip_detections:ClipDetections=None,
             intersection_graph:osmnx.graph=None,
-            consolidated_graph:osmnx.graph=None
+            consolidated_graph:osmnx.graph=None,
         ):
         super().__init__(workdir=workdir, parent=parent, oid=oid, items_attribute="geometry")
         self.start = start
@@ -53,7 +54,7 @@ class Clip(Trajectory):
         self.observations = observations or {"turn_direction": None, "intensity": None, "intersection_legs": None}
         self.discard = discard
         self.uncertain = uncertain
-        self.clip_detections = ClipDetections(self)
+        self.clip_detections = clip_detections or ClipDetections(self)
         self.intersection = None
         self.intersection_graph = intersection_graph
         self.consolidated_graph = consolidated_graph
@@ -62,7 +63,12 @@ class Clip(Trajectory):
     def from_dict(cls, data):
         data["start"] = Bookmark.from_dict(data["start"])
         data["end"] = Bookmark.from_dict(data["end"])
-        return cls._from_dict(data)
+        #restore clip_detections
+        obj = cls._from_dict(data)
+        if "clip_detections" in data:
+            obj.clip_detections = ClipDetections.from_dict(data["clip_detections"])
+            obj.clip_detections.parent = obj
+        return obj
 
     def to_dict(self):
         data = self._to_dict(exclude_keys=[
@@ -191,7 +197,8 @@ class Clip(Trajectory):
             }
 
     def run_detections(self, frames=None):
-        return self.clip_detections.run_detections(frames=frames)
+        detections = self.clip_detections.run_detections(frames=frames)
+        return detections
 
     def render_detections(self, frames=None, output_dir=None):
         return self.clip_detections.render_detections(frames=frames, output_dir=output_dir)
