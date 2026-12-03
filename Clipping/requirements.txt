@@ -1,6 +1,6 @@
 av
 pytest
-open-image-models[onnx-gpu]
+onnxruntime-gpu
 pandas
 ffprobe-python
 lxml
@@ -8,7 +8,11 @@ gpxo
 nanoid
 mpv
 osmnx
+rich
+tensorflow[and-cuda]
+tf-keras
 
 folium
 matplotlib
 mapclassify
+retina-face

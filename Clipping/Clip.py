@@ -169,6 +169,33 @@ class Clip(Trajectory):
         video.release()
         return frames
 
+    def get_duration(self):
+        if self.start.path == self.end.path:
+            return self.end.pos - self.start.pos
+        else:
+            # get video duration of start file
+            start_file = av.open(self.start.path)
+            start_duration = start_file.duration / av.time_base
+            start_file.close() 
+            trailing_duration = start_duration - self.start.pos
+            leading_duration = self.end.pos
+            return trailing_duration + leading_duration
+            return None
+
+    def video_infos(self, video, human_readable=False):
+        return {
+                "name": video.path.name,
+                "f_ts": self.unix_to_iso(video.get_file_timestamp()) if human_readable else video.get_file_timestamp(),
+                "ts": self.unix_to_iso(video.get_timestamp()) if human_readable else video.get_timestamp(),
+                "offset": video.get_offset()
+            }
+
+    def run_detections(self, frames=None):
+        return self.clip_detections.run_detections(frames=frames)
+
+    def render_detections(self, frames=None, output_dir=None):
+        return self.clip_detections.render_detections(frames=frames, output_dir=output_dir)
+
     def validate(self):
         try:
             same_dir = Path(self.start.path).parent == Path(self.end.path).parent
@@ -200,32 +227,11 @@ class Clip(Trajectory):
             return f"https://www.openstreetmap.org/?mlat={centroid.y}&mlon={centroid.x}&zoom=18"
         return None
 
-    def get_duration(self):
-        if self.start.path == self.end.path:
-            return self.end.pos - self.start.pos
-        else:
-            # get video duration of start file
-            start_file = av.open(self.start.path)
-            start_duration = start_file.duration / av.time_base
-            start_file.close() 
-            trailing_duration = start_duration - self.start.pos
-            leading_duration = self.end.pos
-            return trailing_duration + leading_duration
-            return None
-
     def unix_to_iso(self, ts):
         if not isinstance(ts,dt):
             return dt.fromtimestamp(float(ts)).isoformat()
         else:
             ts.isoformat()
-
-    def video_infos(self, video, human_readable=False):
-        return {
-                "name": video.path.name,
-                "f_ts": self.unix_to_iso(video.get_file_timestamp()) if human_readable else video.get_file_timestamp(),
-                "ts": self.unix_to_iso(video.get_timestamp()) if human_readable else video.get_timestamp(),
-                "offset": video.get_offset()
-            }
 
     def get_date(self):
         if self.parent.tracks:

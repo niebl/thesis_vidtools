@@ -8,6 +8,7 @@ from shapely.geometry import Point
 from ..Bookmarks import Bookmark, Bookmarks
 from ..Clips import Clips
 from ..Clip import Clip
+from ..Detections import ClipDetections, Detection, DetectionFrame
 from ..Tracks import Track
 from .test_bookmarks import TestBookmark
 
@@ -19,6 +20,23 @@ CLIPS_FIXTURE = """{\"workdir\": \"/home/user/Projects/Videos\", \"clips\":[{\"s
 {\"pos\":11.878533,\"name\": \"848_0008_D_001.mp4 @ 00:00:11.878\", \"ver\": 2, \"path\": \"/home/user/Projects/Videos/848_0008_D_001.mp4\"},
 {\"pos\":32.298933,\"name\": \"848_0008_D_002.mp4 @ 00:00:32.298\", \"ver\": 2, \"path\": \"/home/user/Projects/Videos/848_0008_D_002.mp4\"}]}"""
 CLIP_FIXTURE = "{\"start\": {\"pos\": 65.2692, \"name\": \"DJI_806_0009_D_002.mp4 @ 00:01:05.269\", \"ver\": 2, \"path\": \"/home/user/Projects/Videos/DJI_806_0009_D_002.mp4\"}, \"end\": {\"pos\": 87.520767, \"name\": \"DJI_806_0009_D_002.mp4 @ 00:01:27.520\", \"ver\": 2, \"path\": \"/home/user/Projects/Videos/DJI_806_0009_D_002.mp4\"}, \"videoclip\": \"/home/user/Projects/Videos/DJI_806_0009_D_002_at_65.269s.mp4\", \"geometry\": null, \"observations\": {}, \"discard\": false, \"uncertain\": false}"
+CLIP_DETECTIONS_FIXTURE = {
+    "oid": "clipdet001",
+    "detection_frames": {
+        "42": {
+            "frame_number": 42,
+            "oid": "frame00042",
+            "detections": [
+                {
+                    "bbox": {"x1": 10, "y1": 20, "x2": 110, "y2": 120},
+                    "label": "bicycle",
+                    "confidence": 0.97,
+                    "oid": "detect0001"
+                }
+            ],
+        }
+    }
+}
 CLIP_FIXTURE = json.dumps({
     **json.loads(CLIP_FIXTURE),
     "oid": "clip---001",
@@ -26,7 +44,7 @@ CLIP_FIXTURE = json.dumps({
     "observations": {"turn_direction": None, "intensity": None, "intersection_legs": None},
     "start": {**json.loads(CLIP_FIXTURE)["start"], "oid": "bkmark-001"},
     "end": {**json.loads(CLIP_FIXTURE)["end"], "oid": "bkmark-002"},
-    "clip_detections": {"detection_frames": []}
+    "clip_detections": CLIP_DETECTIONS_FIXTURE
 })
 
 WORKDIR = "/home/user/Projects/Videos"
@@ -43,7 +61,9 @@ CLIPS_FIXTURE = json.dumps({
             "observations": {"turn_direction": None, "intensity": None, "intersection_legs": None},
             "start": {**clip["start"], "oid": f"bkmark-{index * 2 - 1:03d}"},
             "end": {**clip["end"], "oid": f"bkmark-{index * 2:03d}"},
-            "clip_detections": {"detection_frames": []},
+            "clip_detections": (
+                CLIP_DETECTIONS_FIXTURE if index == 1 else {"detection_frames": []}
+            ),
         }
         for index, clip in enumerate(json.loads(CLIPS_FIXTURE)["clips"], start=1)
     ],
@@ -180,6 +200,31 @@ CLIP_DIRECTION_FIXTURES = (
 )
 
 
+def add_detection_fixture(clip, fixture=CLIP_DETECTIONS_FIXTURE):
+    clip.clip_detections = ClipDetections(
+        parent=clip,
+        detection_frames={},
+        oid=fixture["oid"],
+    )
+    for frame_key, frame_data in fixture["detection_frames"].items():
+        frame = DetectionFrame(
+            frame_number=frame_data["frame_number"],
+            parent=clip.clip_detections,
+            oid=frame_data["oid"],
+        )
+        for detection_data in frame_data["detections"]:
+            frame.detections.append(
+                Detection(
+                    **detection_data["bbox"],
+                    label=detection_data["label"],
+                    confidence=detection_data["confidence"],
+                    parent=frame,
+                    oid=detection_data["oid"],
+                )
+            )
+        clip.clip_detections.detection_frames[frame.frame_number] = frame
+
+
 @pytest.fixture
 def intersection_graphs():
     fixture_dir = Path(__file__).parent / "fixtures"
@@ -196,6 +241,22 @@ def intersection_graphs():
 class TestClip:
     ### HELPERS:
     @staticmethod
+    def detection_conditions(clip, fixture=CLIP_DETECTIONS_FIXTURE):
+        assert isinstance(clip.clip_detections, ClipDetections)
+        assert clip.clip_detections.parent is clip
+
+        for frame, frame_data in zip(clip.clip_detections.detection_frames, fixture["detection_frames"]):
+            assert isinstance(frame, DetectionFrame)
+            assert frame.parent is clip.clip_detections
+            assert frame.frame_number == frame_data["frame_number"]
+            for detection, detection_data in zip(frame.detections, frame_data["detections"]):
+                assert isinstance(detection, Detection)
+                assert detection.parent is frame
+                assert detection.bbox == detection_data["bbox"]
+                assert detection.label == detection_data["label"]
+                assert detection.confidence == detection_data["confidence"]
+
+    @staticmethod
     def clip_conditions(clip, clip_fixture=CLIP_FIXTURE):
         data = json.loads(clip_fixture)
         type(clip) == Clip
@@ -206,6 +267,7 @@ class TestClip:
         assert clip.observations == data["observations"]
         assert clip.discard == data["discard"]
         assert clip.uncertain == data["uncertain"]
+        TestClip.detection_conditions(clip, data["clip_detections"])
 
     def test_clip_from_dict(self):
         in_dict = json.loads(CLIP_FIXTURE)
@@ -225,7 +287,19 @@ class TestClip:
 
     def test_clip_to_string(self):
         clip = Clip.from_string(CLIP_FIXTURE)
+        add_detection_fixture(clip)
         assert json.loads(str(clip)) == json.loads(CLIP_FIXTURE)
+
+    def test_clip_detection_round_trip(self):
+        fixture = json.loads(CLIP_FIXTURE)
+        clip = Clip.from_dict(fixture)
+        add_detection_fixture(clip)
+
+        serialized = json.loads(clip.to_string())
+        assert serialized["clip_detections"] == CLIP_DETECTIONS_FIXTURE
+
+        restored = Clip.from_dict(serialized)
+        self.clip_conditions(restored)
 
     def test_clip_geometry_geojson(self):
         clip = Clip.from_string(CLIP_FIXTURE)
@@ -287,6 +361,9 @@ class TestClips:
         assert clips.tracks[0].videos == []
         assert clips.oid == data["oid"]
         assert clips.tracks[0].oid == data["tracks"][0]["oid"]
+        TestClip.detection_conditions(
+            clips.clips[0], data["clips"][0]["clip_detections"]
+        )
 
     def test_clips_from_dict(self):
         in_dict = json.loads(CLIPS_FIXTURE)
@@ -302,6 +379,16 @@ class TestClips:
         assert isinstance(clips.tracks[0], Track)
         assert isinstance(dic["clips"][0], dict)
         assert isinstance(dic["tracks"][0], dict)
+
+    def test_clips_detection_round_trip(self):
+        clips = Clips.from_dict(json.loads(CLIPS_FIXTURE))
+        add_detection_fixture(clips.clips[0])
+
+        serialized = json.loads(clips.to_string())
+        assert serialized["clips"][0]["clip_detections"] == CLIP_DETECTIONS_FIXTURE
+
+        restored = Clips.from_dict(serialized)
+        self.clips_conditions(restored)
 
     def test_clips_from_string(self):
         clips = Clips.from_string(CLIPS_FIXTURE)
