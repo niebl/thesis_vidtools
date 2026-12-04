@@ -2,6 +2,7 @@ from Clipping import Clips
 from pathlib import Path
 import time
 import math
+from tqdm import tqdm
 
 def main():
     WORKDIR = Path.home() / "Projects/Bike Footage/"
@@ -36,10 +37,10 @@ def main():
 
     #run detections on all clips
     log(f"- running detections")
-    for clip in clips.clips:
+    for clip in tqdm(clips.clips):
         log(f"- running detections on clip {clip.clip_name()}...")
-        clip.run_detections()
-        clips.save_to_file(WORKDIR / "clips_zurich/clips.json", verbose=True)
+        clip.run_detections(verbose=False)
+        clips.save_clip_data(WORKDIR / "clips_zurich/clips.json")
 
 if __name__ == "__main__":
     import onnxruntime as ort

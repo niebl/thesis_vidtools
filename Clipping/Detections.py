@@ -16,6 +16,7 @@ from open_image_models import create_detector
 from retinaface import RetinaFace
 import cv2
 from tqdm import tqdm
+import warnings
 
 class ClipDetections(SerializableCollection):
     items_attribute = "detection_frames"
@@ -49,34 +50,36 @@ class ClipDetections(SerializableCollection):
             exclude_keys=["parent", "peers", "workdir", "verbose", "detection_frames"]
         )
         data["detection_frames"] = {
-            str(frame_number): detection_frame.to_dict()
-            for frame_number, detection_frame in self.detection_frames.items()
+            frame_number: detection_frame.to_dict() for frame_number, detection_frame in self.detection_frames.items()
         }
         data["done"] = self.done
         return data
 
-    def run_detections(self, frames=None):
+    def run_detections(self, frames=None, verbose=False):
         if self.done:
             return self.detection_frames
         frames = frames or self.parent.clip_to_frames()
         frame_detections = []
-        self.run_licenseplate_detections(frames=frames)
-        self.run_face_detections(frames=frames)
+        self.run_licenseplate_detections(frames=frames, verbose=verbose)
+        self.run_face_detections(frames=frames, verbose=verbose)
         self.done = True
         return self.detection_frames
 
-    def run_licenseplate_detections(self, frames=None):
+    def run_licenseplate_detections(self, frames=None, verbose=False):
         detector = create_detector("yolo-v9-t-640-license-plate-end2end")
         frames = frames or self.parent.clip_to_frames()
         frame_detections = []
 
         for i, frame in enumerate(
-                tqdm(frames, desc=f"Running license plate detections on clip {self.parent.oid}", position=0, leave=False)
+                tqdm(frames, desc=f"Running license plate detections on clip {self.parent.oid}", 
+                    position=0, leave=False, disable=not verbose)
             ):
             detectionFrame = self.detection_frames.get(i, DetectionFrame(i, parent=self))
             if detectionFrame.frame_number not in self.detection_frames:
                 self.detection_frames[detectionFrame.frame_number] = detectionFrame
-            detections = detector.predict(frame)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                detections = detector.predict(frame)
             frame_detections.append(detections)
             for detected in detections:
                 b = detected.bounding_box
@@ -90,24 +93,22 @@ class ClipDetections(SerializableCollection):
                 )
                 frame_detections.append(detection)
                 detectionFrame.detections.append(detection)
-            #if len(detections) > 0:
-            #    annotated_image = detector.display_predictions(frame)
-            #    #write to workdir
-            #    output_path = Path(self.parent.workdir) / "annotated" / f"{self.parent.start_bookmark.name}_to_{self.parent.end_bookmark.name}_frame_{len(frame_detections)}.jpg"
-            #    cv2.imwrite(str(output_path), annotated_image)
         return frame_detections
 
-    def run_face_detections(self, frames=None):
+    def run_face_detections(self, frames=None, verbose=False):
         frames = frames or self.parent.clip_to_frames()
         frame_detections = []
 
         for i, frame in enumerate(
-                tqdm(frames, desc=f"Running face detections on clip {self.parent.oid}", position=0, leave=False)
+                tqdm(frames, desc=f"Running face detections on clip {self.parent.oid}", 
+                    position=0, leave=False, disable=not verbose)
             ):
             detectionFrame = self.detection_frames.get(i, DetectionFrame(i, parent=self))
             if detectionFrame.frame_number not in self.detection_frames:
                 self.detection_frames[detectionFrame.frame_number] = detectionFrame
-            faces = RetinaFace.detect_faces(frame)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                faces = RetinaFace.detect_faces(frame)
             for face in faces.values():
                 x1, y1, x2, y2 = face["facial_area"]
                 confidence = face["score"]
@@ -208,35 +209,32 @@ class DetectionFrame(SerializableCollection):
         return self.parent[self.get_index()+1]
 
 class Detection(Serializable):
-    def __init__(self, x1, y1, x2, y2, label, confidence, parent:DetectionFrame, oid=None):
+    def __init__(self, x1, y1, x2, y2, label, confidence, parent:DetectionFrame, interpolated=False, oid=None):
         super().__init__(parent=parent, oid=oid)
-        self.bbox = {"x1":x1, "y1":y1, "x2":x2, "y2":y2}
+        self.bbox = {"x1":int(x1), "y1":int(y1), "x2":int(x2), "y2":int(y2)}
         self.label = label
         self.parent = parent
-        self.confidence = confidence
+        self.confidence = float(confidence)
+        self.interpolated = interpolated
 
     def to_dict(self):
         data = self._to_dict(
             exclude_keys=["parent", "peers", "workdir", "verbose"]
         )
+        if not self.interpolated:
+            data.pop("interpolated")
         return data
 
     @classmethod
     def from_dict(cls, data):
         bbox = data.get("bbox", {})
-        label = data.get("label")
-        oid = data.get("oid")
-        confidence = data.get("confidence")
-        return cls(
-            bbox.get("x1"), 
-            bbox.get("y1"), 
-            bbox.get("x2"), 
-            bbox.get("y2"), 
-            label, 
-            confidence, 
-            parent=None,
-            oid=oid
-        )
+        data["x1"] = bbox.get("x1")
+        data["y1"] = bbox.get("y1")
+        data["x2"] = bbox.get("x2")
+        data["y2"] = bbox.get("y2")
+        data["parent"] = data.get("parent", None)
+        data["interpolated"] = data.get("interpolated", None)
+        return cls._from_dict(data)
 
     def __str__(self):
         return json.dumps({

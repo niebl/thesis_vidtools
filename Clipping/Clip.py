@@ -196,8 +196,8 @@ class Clip(Trajectory):
                 "offset": video.get_offset()
             }
 
-    def run_detections(self, frames=None):
-        detections = self.clip_detections.run_detections(frames=frames)
+    def run_detections(self, frames=None, verbose=False):
+        detections = self.clip_detections.run_detections(frames=frames, verbose=verbose)
         return detections
 
     def render_detections(self, frames=None, output_dir=None):
