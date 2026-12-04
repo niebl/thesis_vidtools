@@ -16,7 +16,7 @@ def main():
     parser.add_argument("-w", "--workdir", action="store", default=WORKDIR,
                 help="workdir (default: ./ )")
     parser.add_argument("-s", "--skip", nargs="+", default=None,
-                help="steps to skip (default: None), options: detections, interpolation, bbox")
+                help="steps to skip (default: None), options: detections, interpolation, bbox, pixelation")
 
     args = parser.parse_args()
 
@@ -65,14 +65,23 @@ def main():
     else:
         log(f"- skipping interpolation")
 
-    #render bounding boxes on all clips
-    if not args.skip or "bbox" not in args.skip:
-        log(f"- rendering bounding boxes")
+    ##render bounding boxes on all clips
+    #if not args.skip or "bbox" not in args.skip:
+    #    log(f"- rendering bounding boxes")
+    #    for clip in tqdm(clips.clips):
+    #        log(f"- rendering bounding boxes on clip {clip.clip_name()}...")
+    #        clip.render_bounding_boxes(output_dir="/home/dings/Projects/Bike Footage/clips_zurich/annotated/", verbose=True)
+    #else:
+    #    log(f"- skipping bounding box rendering")
+
+    #pixelate detections on all clips
+    if not args.skip or "pixelation" not in args.skip:
+        log(f"- pixelating detections")
         for clip in tqdm(clips.clips):
-            log(f"- rendering bounding boxes on clip {clip.clip_name()}...")
-            clip.render_bounding_boxes(output_dir="/home/dings/Projects/Bike Footage/clips_zurich/annotated/", verbose=True)
+            log(f"- pixelating detections on clip {clip.clip_name()}...")
+            clip.render_pixelated_detections(output_dir="/home/dings/Projects/Bike Footage/clips_zurich/pixelated/", verbose=True)
     else:
-        log(f"- skipping bounding box rendering")
+        log(f"- skipping pixelation")
 
 if __name__ == "__main__":
     import onnxruntime as ort

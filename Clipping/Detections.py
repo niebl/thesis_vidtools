@@ -21,7 +21,7 @@ import warnings
 import supervision as sv #for interpolation and extrapolation of detections
 from trackers import ByteTrackTracker
 import numpy as np
-from scipy.interpolate import interp1d
+from scipy.interpolate import PchipInterpolator
 from collections import defaultdict
 import pandas as pd
 
@@ -158,6 +158,44 @@ class ClipDetections(SerializableCollection):
                 cv2.imwrite(os.path.join(output_dir, f"{frame_id}.png"), frame)
         return frames
 
+    def pixelate_region(self, frame, x1, y1, x2, y2, blocks=12):
+        x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
+        if x2 <= x1 or y2 <= y1:
+            return frame
+        region = frame[y1:y2, x1:x2]
+        h, w = region.shape[:2]
+        small = cv2.resize(region, (max(1, w // blocks), max(1, h // blocks)),
+                           interpolation=cv2.INTER_LINEAR)
+        pixelated = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+        frame[y1:y2, x1:x2] = pixelated
+        return frame
+
+    def render_pixelated_detections(self, frames=None, output_dir=None, save=True, blocks=12):
+        output_dir = output_dir or (self.parent.workdir / "pixelated")
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        frames = frames or self.parent.clip_to_frames()
+        for i, frame in enumerate(frames):
+            detectionFrame = self.detection_frames.get(i, None)
+            if detectionFrame is not None:
+                for detection in detectionFrame.detections:
+                    x1, y1, x2, y2 = detection.bbox["x1"], detection.bbox["y1"], detection.bbox["x2"], detection.bbox["y2"]
+                    center_x = (x1 + x2) / 2
+                    center_y = (y1 + y2) / 2
+                    half_width = (x2 - x1) * 0.8
+                    half_height = (y2 - y1) * 0.8
+                    x1 = int(np.floor(center_x - half_width))
+                    y1 = int(np.floor(center_y - half_height))
+                    x2 = int(np.ceil(center_x + half_width))
+                    y2 = int(np.ceil(center_y + half_height))
+                    frame = self.pixelate_region(frame, x1, y1, x2, y2, blocks=blocks)
+            if save:
+                frame_id = str(i).zfill(6)
+                cv2.imwrite(os.path.join(output_dir, f"{frame_id}.png"), frame)
+        return frames
+
     def interpolate(self):
         labels = ["license_plate", "face"]
 
@@ -226,34 +264,83 @@ class ClipDetections(SerializableCollection):
         extrapolate_frames = 10
         def fill_track(group):
             group = group.sort_values("frame")
+            observed_frames = group["frame"].to_numpy()
             full_frames = np.arange(
-                group["frame"].min() - extrapolate_frames,
-                group["frame"].max() + extrapolate_frames + 1
+                observed_frames.min() - extrapolate_frames,
+                observed_frames.max() + extrapolate_frames + 1
             )
             filled = group.set_index("frame").reindex(full_frames)
-            numeric_columns = ["x1", "y1", "x2", "y2", "confidence"]
-            filled[numeric_columns] = filled[numeric_columns].interpolate(method="linear")
             filled["track_id"] = group["track_id"].iloc[0]
             filled["class_id"] = filled["class_id"].ffill().bfill()
             filled["confidence"] = filled["confidence"].ffill().bfill()
             # Rows absent from the tracker observations were generated here.
             filled["interpolated"] = ~filled.index.isin(group["frame"])
 
-            #extrapolate first and last frames
-            for col in ["x1", "y1", "x2", "y2"]:
-                available_idx = group["frame"].values
-                available_vals = group[col].values
+            centers_x = (group["x1"].to_numpy() + group["x2"].to_numpy()) / 2
+            centers_y = (group["y1"].to_numpy() + group["y2"].to_numpy()) / 2
+            widths = group["x2"].to_numpy() - group["x1"].to_numpy()
+            heights = group["y2"].to_numpy() - group["y1"].to_numpy()
 
-                if len(available_idx) > 1:
-                    # Fit a first-degree polynomial (linear) to the trajectory.
-                    coeffs = np.polyfit(available_idx, available_vals, 1)
-                    extrapolated = np.polyval(coeffs, full_frames)
-                else:
+            observed_values = {
+                "center_x": centers_x,
+                "center_y": centers_y,
+                "width": widths,
+                "height": heights,
+            }
+            smoothed_values = {}
+            for name, values in observed_values.items():
+                if len(observed_frames) == 1:
+                    smoothed_values[name] = values
+                    continue
+                trend = np.polyval(
+                    np.polyfit(observed_frames, values, 1), observed_frames
+                )
+                residuals = pd.Series(values - trend).rolling(
+                    window=5, center=True, min_periods=1
+                ).median().to_numpy()
+                smoothed_values[name] = trend + residuals
+
+            predicted = {}
+            for name, values in smoothed_values.items():
+                if len(observed_frames) == 1:
                     # A single observation has no measurable direction of travel.
-                    extrapolated = np.full(len(full_frames), available_vals[0])
+                    predicted[name] = np.full(len(full_frames), values[0])
+                    continue
 
-                # Fill only the NaN values (before first / after last detection)
-                filled[col] = filled[col].fillna(pd.Series(extrapolated, index=full_frames))
+                curve = PchipInterpolator(observed_frames, values, extrapolate=False)
+                prediction = curve(full_frames)
+                before = full_frames < observed_frames[0]
+                after = full_frames > observed_frames[-1]
+
+                if name.startswith("center_"):
+                    # Estimate endpoint motion locally instead of extending a
+                    # cubic curve, which can diverge outside the observed span.
+                    fit_count = min(5, len(observed_frames))
+                    start_slope = np.polyfit(
+                        observed_frames[:fit_count], values[:fit_count], 1
+                    )[0]
+                    end_slope = np.polyfit(
+                        observed_frames[-fit_count:], values[-fit_count:], 1
+                    )[0]
+                    prediction[before] = values[0] + start_slope * (
+                        full_frames[before] - observed_frames[0]
+                    )
+                    prediction[after] = values[-1] + end_slope * (
+                        full_frames[after] - observed_frames[-1]
+                    )
+                else:
+                    # Keep box dimensions stable outside observed frames.
+                    prediction[before] = values[0]
+                    prediction[after] = values[-1]
+
+                predicted[name] = prediction
+
+            predicted_widths = np.maximum(predicted["width"], 1)
+            predicted_heights = np.maximum(predicted["height"], 1)
+            filled["x1"] = predicted["center_x"] - predicted_widths / 2
+            filled["x2"] = predicted["center_x"] + predicted_widths / 2
+            filled["y1"] = predicted["center_y"] - predicted_heights / 2
+            filled["y2"] = predicted["center_y"] + predicted_heights / 2
 
             return filled.reset_index().rename(columns={"index": "frame"})
 
