@@ -17,13 +17,43 @@ from retinaface import RetinaFace
 import cv2
 from tqdm import tqdm
 import warnings
+import logging
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from io import StringIO
 
 import supervision as sv #for interpolation and extrapolation of detections
 from trackers import ByteTrackTracker
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 from collections import defaultdict
+from functools import lru_cache
 import pandas as pd
+from ultralytics import YOLO
+from huggingface_hub import hf_hub_download
+
+model_path = hf_hub_download(
+    repo_id="wesjos/YOLO-head-detection",
+    filename="11n-head.pt",   # or v8s-head.pt, 11m-head.pt
+)
+head_detection_model = YOLO(model_path)
+
+
+@contextmanager
+def _suppress_open_image_models_output():
+    root_logger = logging.getLogger()
+    model_logger = logging.getLogger("open_image_models.detection.core.yolo_v9.inference")
+    previous_root_level = root_logger.level
+    previous_model_level = model_logger.level
+    root_logger.setLevel(max(previous_root_level, logging.WARNING))
+    model_logger.setLevel(max(previous_model_level, logging.WARNING))
+    try:
+        with warnings.catch_warnings(), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            warnings.simplefilter("ignore")
+            yield
+    finally:
+        root_logger.setLevel(previous_root_level)
+        model_logger.setLevel(previous_model_level)
+
 
 class ClipDetections(SerializableCollection):
     items_attribute = "detection_frames"
@@ -62,9 +92,12 @@ class ClipDetections(SerializableCollection):
         data["done"] = self.done
         return data
 
-    def run_detections(self, frames=None, verbose=False):
+    def run_detections(self, frames=None, verbose=False, force=False):
         if self.done:
             return self.detection_frames
+        if force:
+            self.detection_frames = {}
+            self.done = False
         frames = frames or self.parent.clip_to_frames()
         frame_detections = []
         self.run_licenseplate_detections(frames=frames, verbose=verbose)
@@ -73,7 +106,9 @@ class ClipDetections(SerializableCollection):
         return self.detection_frames
 
     def run_licenseplate_detections(self, frames=None, verbose=False):
-        detector = create_detector("yolo-v9-t-640-license-plate-end2end", conf_thresh=0.10)
+        with _suppress_open_image_models_output():
+            #detector = create_detector("yolo-v9-t-640-license-plate-end2end", conf_thresh=0.075)
+            detector = create_detector("yolo-v9-s-608-license-plate-end2end", conf_thresh=0.075)
         frames = frames or self.parent.clip_to_frames()
         frame_detections = []
 
@@ -84,8 +119,7 @@ class ClipDetections(SerializableCollection):
             detectionFrame = self.detection_frames.get(i, DetectionFrame(i, parent=self))
             if detectionFrame.frame_number not in self.detection_frames:
                 self.detection_frames[detectionFrame.frame_number] = detectionFrame
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
+            with _suppress_open_image_models_output():
                 detections = detector.predict(frame)
             frame_detections.append(detections)
             for detected in detections:
@@ -103,31 +137,57 @@ class ClipDetections(SerializableCollection):
         return frame_detections
 
     def run_face_detections(self, frames=None, verbose=False):
-        frames = frames or self.parent.clip_to_frames()
+        """Detect head regions and store them as privacy detections."""
+        frames = frames if frames is not None else self.parent.clip_to_frames()
         frame_detections = []
 
-        for i, frame in enumerate(
-                tqdm(frames, desc=f"Running face detections on clip {self.parent.oid}", 
-                    position=0, leave=False, disable=not verbose)
-            ):
-            detectionFrame = self.detection_frames.get(i, DetectionFrame(i, parent=self))
-            if detectionFrame.frame_number not in self.detection_frames:
-                self.detection_frames[detectionFrame.frame_number] = detectionFrame
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                faces = RetinaFace.detect_faces(frame, threshold=0.3)
-            for face in faces.values():
-                x1, y1, x2, y2 = face["facial_area"]
-                confidence = face["score"]
-                detection = Detection(
-                    x1, y1, x2, y2, 
-                    "face", 
-                    confidence, 
-                    parent=detectionFrame
-                )
-                frame_detections.append(detection)
-                detectionFrame.detections.append(detection)
-            self.detection_frames[detectionFrame.frame_number] = detectionFrame
+        for i, image in enumerate(
+            tqdm(
+                frames,
+                desc=f"Running head detections on clip {self.parent.oid}",
+                position=0,
+                leave=False,
+                disable=not verbose,
+            )
+        ):
+            detection_frame = self.detection_frames.get(i)
+            if detection_frame is None:
+                detection_frame = DetectionFrame(i, parent=self)
+                self.detection_frames[i] = detection_frame
+
+            # Ultralytics returns one Results object per input image; each box
+            # gives pixel coordinates and a confidence score for a detected head.
+            results = head_detection_model.predict(image, conf=0.3, verbose=False)
+            for result in results:
+                boxes = result.boxes
+                if boxes is None or len(boxes) == 0:
+                    continue
+
+                xyxy = boxes.xyxy.cpu().numpy()
+                confidences = boxes.conf.cpu().numpy()
+                for (x1, y1, x2, y2), confidence in zip(xyxy, confidences):
+                    detection = Detection(
+                        x1, y1, x2, y2,
+                        "head",
+                        confidence,
+                        parent=detection_frame,
+                    )
+                    frame_detections.append(detection)
+                    detection_frame.detections.append(detection)
+
+            faces = RetinaFace.detect_faces(image, threshold=0.3)
+            if isinstance(faces, dict):
+                for face in faces.values():
+                    x1, y1, x2, y2 = face["facial_area"]
+                    detection = Detection(
+                        x1, y1, x2, y2,
+                        "face",
+                        face["score"],
+                        parent=detection_frame,
+                    )
+                    frame_detections.append(detection)
+                    detection_frame.detections.append(detection)
+
         return frame_detections
     
     def render_detections(self, frames=None, output_dir=None, save=True):
@@ -196,8 +256,95 @@ class ClipDetections(SerializableCollection):
                 cv2.imwrite(os.path.join(output_dir, f"{frame_id}.png"), frame)
         return frames
 
+
     def interpolate(self):
-        labels = ["license_plate", "face"]
+        labels = ["license_plate", "face", "head"]
+        frames = self.parent.clip_to_frames()
+
+        # Cache only a few adjacent-frame flow pairs to limit memory use on long clips.
+        @lru_cache(maxsize=2)
+        def flow_pair(frame_index):
+            previous_gray = cv2.cvtColor(frames[frame_index], cv2.COLOR_BGR2GRAY)
+            current_gray = cv2.cvtColor(frames[frame_index + 1], cv2.COLOR_BGR2GRAY)
+            forward = cv2.calcOpticalFlowFarneback(
+                previous_gray, current_gray, None,
+                pyr_scale=0.5, levels=3, winsize=15, iterations=3,
+                poly_n=5, poly_sigma=1.2, flags=0,
+            )
+            backward = cv2.calcOpticalFlowFarneback(
+                current_gray, previous_gray, None,
+                pyr_scale=0.5, levels=3, winsize=15, iterations=3,
+                poly_n=5, poly_sigma=1.2, flags=0,
+            )
+            return forward, backward
+
+        def move_box(box, flow):
+            x1, y1, x2, y2 = box
+            height, width = flow.shape[:2]
+            box_width = max(1.0, x2 - x1)
+            box_height = max(1.0, y2 - y1)
+
+            # Use the inner part of the box so nearby background motion has less influence.
+            left = max(0, int(np.floor(x1 + box_width * 0.2)))
+            right = min(width, int(np.ceil(x2 - box_width * 0.2)))
+            top = max(0, int(np.floor(y1 + box_height * 0.2)))
+            bottom = min(height, int(np.ceil(y2 - box_height * 0.2)))
+            if right <= left or bottom <= top:
+                left = max(0, int(np.floor(x1)))
+                right = min(width, max(left + 1, int(np.ceil(x2))))
+                top = max(0, int(np.floor(y1)))
+                bottom = min(height, max(top + 1, int(np.ceil(y2))))
+            if right <= left or bottom <= top:
+                return box
+
+            vectors = flow[top:bottom, left:right].reshape(-1, 2)
+            vectors = vectors[np.isfinite(vectors).all(axis=1)]
+            if not len(vectors):
+                return None
+            dx, dy = np.median(vectors, axis=0)
+            # Reject erratic or implausibly large motion so another estimator can take over.
+            spread = np.median(np.linalg.norm(vectors - [dx, dy], axis=1))
+            if (
+                spread > max(3.0, 0.75 * max(box_width, box_height))
+                or np.hypot(dx, dy) > max(20.0, 2.0 * max(box_width, box_height))
+            ):
+                return None
+            return (x1 + dx, y1 + dy, x2 + dx, y2 + dy)
+
+        def flow_fill_gap(start_frame, end_frame, start_box, end_box):
+            """Blend forward and backward flow paths, anchored by observed boxes."""
+            if start_frame < 0 or end_frame >= len(frames):
+                return {}
+            forward_boxes = {start_frame: start_box}
+            box = start_box
+            for frame_index in range(start_frame, end_frame):
+                forward_flow, _ = flow_pair(frame_index)
+                box = move_box(box, forward_flow)
+                if box is None:
+                    return {}
+                forward_boxes[frame_index + 1] = box
+
+            backward_boxes = {end_frame: end_box}
+            box = end_box
+            for frame_index in range(end_frame - 1, start_frame - 1, -1):
+                _, backward_flow = flow_pair(frame_index)
+                box = move_box(box, backward_flow)
+                if box is None:
+                    return {}
+                backward_boxes[frame_index] = box
+
+            blended = {}
+            span = end_frame - start_frame
+            for frame_index in range(start_frame + 1, end_frame):
+                # Forward flow is strongest near the left anchor; backward near the right.
+                weight = (frame_index - start_frame) / span
+                blended[frame_index] = tuple(
+                    (1 - weight) * forward_value + weight * backward_value
+                    for forward_value, backward_value in zip(
+                        forward_boxes[frame_index], backward_boxes[frame_index]
+                    )
+                )
+            return blended
 
         # Remove previous interpolated
         for frame in self.detection_frames.values():
@@ -218,6 +365,9 @@ class ClipDetections(SerializableCollection):
         )
 
         tracked_rows = []
+        # Keep each confirmed track's last known label and confidence for missed frames.
+        track_classes = {}
+        track_confidences = {}
         for frame_i in range(min(frame_numbers), max(frame_numbers) + 1):
             frame = self.detection_frames.get(frame_i)
             source_detections = frame.detections if frame is not None else []
@@ -241,30 +391,63 @@ class ClipDetections(SerializableCollection):
                 )
 
             tracked = tracker.update(detections)
+            matched_track_ids = set()
             for i, track_id in enumerate(tracked.tracker_id):
                 # Keep untracked detections in their original frames, but don't
                 # use them as a trajectory to interpolate.
                 if track_id == -1:
                     continue
+                track_id = int(track_id)
+                matched_track_ids.add(track_id)
+                track_classes[track_id] = int(tracked.class_id[i])
+                track_confidences[track_id] = float(tracked.confidence[i])
                 x1, y1, x2, y2 = tracked.xyxy[i]
                 tracked_rows.append({
-                    "track_id": int(track_id),
+                    "track_id": track_id,
                     "frame": frame_i,
                     "x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                    "confidence": tracked.confidence[i],
-                    "class_id": tracked.class_id[i],
+                    "confidence": track_confidences[track_id],
+                    "class_id": track_classes[track_id],
                     "oid": tracked.data["source_oid"][i],
                     "interpolated": False,
+                })
+
+            # ByteTrack returns observed detections only; use live Kalman states
+            # to cover frames where an established track was not detected.
+            for tracklet in tracker.tracks:
+                track_id = int(tracklet.tracker_id)
+                if (
+                    track_id < 0
+                    or track_id in matched_track_ids
+                    or track_id not in track_classes
+                    or tracklet.time_since_update == 0
+                ):
+                    continue
+                x1, y1, x2, y2 = tracklet.get_state_bbox()
+                tracked_rows.append({
+                    "track_id": track_id,
+                    "frame": frame_i,
+                    "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                    "confidence": track_confidences[track_id],
+                    "class_id": track_classes[track_id],
+                    "oid": None,
+                    "interpolated": True,
                 })
 
         if not tracked_rows:
             return self.detection_frames
 
-        # interpolationm extrapolation
+        # Bound extrapolation and avoid inventing a path across a very long dropout.
         extrapolate_frames = 10
+        max_interpolation_gap = 30
         def fill_track(group):
             group = group.sort_values("frame")
-            observed_frames = group["frame"].to_numpy()
+            # Only detector observations are authoritative anchors. Kalman rows
+            # remain available below as a fallback, not as spline control points.
+            observed = group.loc[~group["interpolated"]].sort_values("frame")
+            if observed.empty:
+                return group.iloc[0:0]
+            observed_frames = observed["frame"].to_numpy()
             full_frames = np.arange(
                 observed_frames.min() - extrapolate_frames,
                 observed_frames.max() + extrapolate_frames + 1
@@ -273,13 +456,13 @@ class ClipDetections(SerializableCollection):
             filled["track_id"] = group["track_id"].iloc[0]
             filled["class_id"] = filled["class_id"].ffill().bfill()
             filled["confidence"] = filled["confidence"].ffill().bfill()
-            # Rows absent from the tracker observations were generated here.
-            filled["interpolated"] = ~filled.index.isin(group["frame"])
+            detector_frames = observed["frame"]
+            filled["interpolated"] = ~filled.index.isin(detector_frames)
 
-            centers_x = (group["x1"].to_numpy() + group["x2"].to_numpy()) / 2
-            centers_y = (group["y1"].to_numpy() + group["y2"].to_numpy()) / 2
-            widths = group["x2"].to_numpy() - group["x1"].to_numpy()
-            heights = group["y2"].to_numpy() - group["y1"].to_numpy()
+            centers_x = (observed["x1"].to_numpy() + observed["x2"].to_numpy()) / 2
+            centers_y = (observed["y1"].to_numpy() + observed["y2"].to_numpy()) / 2
+            widths = observed["x2"].to_numpy() - observed["x1"].to_numpy()
+            heights = observed["y2"].to_numpy() - observed["y1"].to_numpy()
 
             observed_values = {
                 "center_x": centers_x,
@@ -337,10 +520,47 @@ class ClipDetections(SerializableCollection):
 
             predicted_widths = np.maximum(predicted["width"], 1)
             predicted_heights = np.maximum(predicted["height"], 1)
+            skipped_gap_frames = set()
+
+            # Flow has priority inside a gap. If flow is unreliable, use a
+            # tracker Kalman box when available; otherwise keep the PCHIP fallback.
+            kalman_boxes = group.loc[group["interpolated"]].set_index("frame")
+            observed_rows = list(observed.iterrows())
+            for (_, left), (_, right) in zip(observed_rows, observed_rows[1:]):
+                left_frame = int(left["frame"])
+                right_frame = int(right["frame"])
+                if right_frame - left_frame <= 1:
+                    continue
+                if right_frame - left_frame > max_interpolation_gap:
+                    # Do not bridge long gaps with an unsupported synthetic path.
+                    skipped_gap_frames.update(range(left_frame + 1, right_frame))
+                    continue
+                left_box = (left["x1"], left["y1"], left["x2"], left["y2"])
+                right_box = (right["x1"], right["y1"], right["x2"], right["y2"])
+                flow_boxes = flow_fill_gap(left_frame, right_frame, left_box, right_box)
+                for frame_index in range(left_frame + 1, right_frame):
+                    row_index = frame_index - full_frames[0]
+                    flow_box = flow_boxes.get(frame_index)
+                    if flow_box is None and frame_index in kalman_boxes.index:
+                        kalman_row = kalman_boxes.loc[frame_index]
+                        flow_box = tuple(
+                            kalman_row[name] for name in ("x1", "y1", "x2", "y2")
+                        )
+                    if flow_box is None:
+                        # The PCHIP prediction already in the arrays is the final fallback.
+                        continue
+                    flow_x1, flow_y1, flow_x2, flow_y2 = flow_box
+                    predicted["center_x"][row_index] = (flow_x1 + flow_x2) / 2
+                    predicted["center_y"][row_index] = (flow_y1 + flow_y2) / 2
+                    predicted_widths[row_index] = max(flow_x2 - flow_x1, 1)
+                    predicted_heights[row_index] = max(flow_y2 - flow_y1, 1)
+
             filled["x1"] = predicted["center_x"] - predicted_widths / 2
             filled["x2"] = predicted["center_x"] + predicted_widths / 2
             filled["y1"] = predicted["center_y"] - predicted_heights / 2
             filled["y2"] = predicted["center_y"] + predicted_heights / 2
+            if skipped_gap_frames:
+                filled = filled.drop(index=skipped_gap_frames, errors="ignore")
 
             return filled.reset_index().rename(columns={"index": "frame"})
 
@@ -372,8 +592,21 @@ class ClipDetections(SerializableCollection):
         for frame in self.detection_frames.values():
             frame.detections = [
                 detection for detection in frame.detections
-                if (detection.bbox["x2"] - detection.bbox["x1"]) < 128 and
+                if (detection.bbox["x2"] - detection.bbox["x1"]) < 256 and
                    (detection.bbox["y2"] - detection.bbox["y1"]) < 128
+            ]
+            # filter head detections that are too big
+            frame.detections = [
+                detection for detection in frame.detections
+                if not (detection.label == "head" and
+                        (detection.bbox["x2"] - detection.bbox["x1"]) > 64 and
+                        (detection.bbox["y2"] - detection.bbox["y1"]) > 64)
+            ]
+            # filter head detections that are too high up
+            frame.detections = [
+                detection for detection in frame.detections
+                if not (detection.label == "head" and
+                        detection.bbox["y1"] < 64)
             ]
 
     def __str__(self):

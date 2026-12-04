@@ -44,44 +44,22 @@ def main():
 
     #clips.clips = clips.clips[:15]
 
-    #run detections on all clips
-    if not args.skip or "detections" not in args.skip:
-        log(f"- running detections")
-        for clip in tqdm(clips.clips):
+    for clip in tqdm(clips.clips, desc="Processing clips"):
+        if not args.skip or "detections" not in args.skip:
             log(f"- running detections on clip {clip.clip_name()}...")
-            clip.run_detections(verbose=False)
-            clips.save_clip_data(WORKDIR / "clips_zurich/clips.json")
-    else:
-        log(f"- skipping detections")
-
-    #interpolation and cleanup of detections
-    if not args.skip or "interpolation" not in args.skip:
-        log(f"- interpolating detections")
-        for clip in tqdm(clips.clips, desc="Interpolating detections"):
+            clip.run_detections(verbose=True, force=True)
+            clips.save_clip_data(args.workdir / "clips_zurich/clips.json")
+        if not args.skip or "interpolation" not in args.skip:
+            log(f"- interpolating detections on clip {clip.clip_name()}...")
             clip.clip_detections.interpolate()
             clip.clip_detections.cleanup()
-        #save after interpolation
-        clips.save_clip_data(WORKDIR / "clips_zurich/clips.json")
-    else:
-        log(f"- skipping interpolation")
-
-    ##render bounding boxes on all clips
-    #if not args.skip or "bbox" not in args.skip:
-    #    log(f"- rendering bounding boxes")
-    #    for clip in tqdm(clips.clips):
-    #        log(f"- rendering bounding boxes on clip {clip.clip_name()}...")
-    #        clip.render_bounding_boxes(output_dir="/home/dings/Projects/Bike Footage/clips_zurich/annotated/", verbose=True)
-    #else:
-    #    log(f"- skipping bounding box rendering")
-
-    #pixelate detections on all clips
-    if not args.skip or "pixelation" not in args.skip:
-        log(f"- pixelating detections")
-        for clip in tqdm(clips.clips):
+            clips.save_clip_data(args.workdir / "clips_zurich/clips.json")
+        #if not args.skip or "bbox" not in args.skip:
+        #    log(f"- rendering bounding boxes on clip {clip.clip_name()}...")
+        #    clip.render_bounding_boxes(output_dir=args.workdir / "clips_zurich/annotated/", verbose=True)
+        if not args.skip or "pixelation" not in args.skip:
             log(f"- pixelating detections on clip {clip.clip_name()}...")
-            clip.render_pixelated_detections(output_dir="/home/dings/Projects/Bike Footage/clips_zurich/pixelated/", verbose=True)
-    else:
-        log(f"- skipping pixelation")
+            clip.render_pixelated_detections(output_dir=args.workdir / "clips_zurich/pixelated/", verbose=True)
 
 if __name__ == "__main__":
     import onnxruntime as ort
