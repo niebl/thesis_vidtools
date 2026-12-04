@@ -11,6 +11,8 @@ osmnx
 rich
 tensorflow[and-cuda]
 tf-keras
+supervision
+trackers
 
 folium
 matplotlib

@@ -18,6 +18,13 @@ import cv2
 from tqdm import tqdm
 import warnings
 
+import supervision as sv #for interpolation and extrapolation of detections
+from trackers import ByteTrackTracker
+import numpy as np
+from scipy.interpolate import interp1d
+from collections import defaultdict
+import pandas as pd
+
 class ClipDetections(SerializableCollection):
     items_attribute = "detection_frames"
 
@@ -66,7 +73,7 @@ class ClipDetections(SerializableCollection):
         return self.detection_frames
 
     def run_licenseplate_detections(self, frames=None, verbose=False):
-        detector = create_detector("yolo-v9-t-640-license-plate-end2end")
+        detector = create_detector("yolo-v9-t-640-license-plate-end2end", conf_thresh=0.10)
         frames = frames or self.parent.clip_to_frames()
         frame_detections = []
 
@@ -108,7 +115,7 @@ class ClipDetections(SerializableCollection):
                 self.detection_frames[detectionFrame.frame_number] = detectionFrame
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                faces = RetinaFace.detect_faces(frame)
+                faces = RetinaFace.detect_faces(frame, threshold=0.3)
             for face in faces.values():
                 x1, y1, x2, y2 = face["facial_area"]
                 confidence = face["score"]
@@ -132,13 +139,14 @@ class ClipDetections(SerializableCollection):
             detectionFrame = self.detection_frames.get(i, None)
             if detectionFrame is not None:
                 for detection in detectionFrame.detections:
+                    color = (0, 255, 0) if not detection.interpolated else (200, 255, 0)
                     x1, y1, x2, y2 = detection.bbox["x1"], detection.bbox["y1"], detection.bbox["x2"], detection.bbox["y2"]
                     label = detection.label
                     confidence = detection.confidence
                     #draw rectangle
-                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
                     #draw text with background
-                    cv2.rectangle(frame, (x1, y1 - 20), (x1 + 100, y1), (0, 255, 0), -1)    
+                    cv2.rectangle(frame, (x1, y1 - 20), (x1 + 100, y1), color, -1)    
                     cv2.putText(frame, 
                             f"{label} ({confidence:.2f})", 
                             (x1, y1 - 10), 
@@ -152,16 +160,124 @@ class ClipDetections(SerializableCollection):
 
     def interpolate(self):
         labels = ["license_plate", "face"]
-        #interpolate missing detections between frames
 
-        #first get detections that likely belong to the same object across frames
-        #TODO
-        pass
+        # Remove previous interpolated
+        for frame in self.detection_frames.values():
+            frame.detections = [
+                detection for detection in frame.detections
+                if not detection.interpolated
+            ]
 
-    def extrapolate(self, n_frames):
-        #extrapolate a few frames before and after first and last frames
-        #TODO
-        pass
+        frame_numbers = [int(frame_number) for frame_number in self.detection_frames]
+        if not frame_numbers:
+            return self.detection_frames
+
+        tracker = ByteTrackTracker(
+            track_activation_threshold=0.10,   # min confidence to start a new track
+            minimum_consecutive_frames=2,      # frames needed to confirm a track
+            lost_track_buffer=30,              # max gap before a track is dropped
+        )
+
+        tracked_rows = []
+        for frame_i in range(min(frame_numbers), max(frame_numbers) + 1):
+            frame = self.detection_frames.get(frame_i)
+            source_detections = frame.detections if frame is not None else []
+
+            if not source_detections:
+                # Advance tracker state even when this frame has no detections.
+                detections = sv.Detections.empty()
+            else:
+                bboxes = np.array([
+                    [d.bbox["x1"], d.bbox["y1"], d.bbox["x2"], d.bbox["y2"]]
+                    for d in source_detections
+                ])
+                confidences = np.array([d.confidence for d in source_detections])
+                class_ids = np.array([labels.index(d.label) for d in source_detections])
+                source_oids = np.array([str(d.oid) for d in source_detections])
+                detections = sv.Detections(
+                    xyxy=bboxes,
+                    confidence=confidences,
+                    class_id=class_ids,
+                    data={"source_oid": source_oids},
+                )
+
+            tracked = tracker.update(detections)
+            for i, track_id in enumerate(tracked.tracker_id):
+                # Keep untracked detections in their original frames, but don't
+                # use them as a trajectory to interpolate.
+                if track_id == -1:
+                    continue
+                x1, y1, x2, y2 = tracked.xyxy[i]
+                tracked_rows.append({
+                    "track_id": int(track_id),
+                    "frame": frame_i,
+                    "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                    "confidence": tracked.confidence[i],
+                    "class_id": tracked.class_id[i],
+                    "oid": tracked.data["source_oid"][i],
+                    "interpolated": False,
+                })
+
+        if not tracked_rows:
+            return self.detection_frames
+
+        # interpolationm extrapolation
+        extrapolate_frames = 10
+        def fill_track(group):
+            group = group.sort_values("frame")
+            full_frames = np.arange(
+                group["frame"].min() - extrapolate_frames,
+                group["frame"].max() + extrapolate_frames + 1
+            )
+            filled = group.set_index("frame").reindex(full_frames)
+            numeric_columns = ["x1", "y1", "x2", "y2", "confidence"]
+            filled[numeric_columns] = filled[numeric_columns].interpolate(method="linear")
+            filled["track_id"] = group["track_id"].iloc[0]
+            filled["class_id"] = filled["class_id"].ffill().bfill()
+            filled["confidence"] = filled["confidence"].ffill().bfill()
+            # Rows absent from the tracker observations were generated here.
+            filled["interpolated"] = ~filled.index.isin(group["frame"])
+
+            #extrapolate first and last frames
+            for col in ["x1", "y1", "x2", "y2"]:
+                available_idx = group["frame"].values
+                available_vals = group[col].values
+
+                if len(available_idx) > 1:
+                    # Fit a first-degree polynomial (linear) to the trajectory.
+                    coeffs = np.polyfit(available_idx, available_vals, 1)
+                    extrapolated = np.polyval(coeffs, full_frames)
+                else:
+                    # A single observation has no measurable direction of travel.
+                    extrapolated = np.full(len(full_frames), available_vals[0])
+
+                # Fill only the NaN values (before first / after last detection)
+                filled[col] = filled[col].fillna(pd.Series(extrapolated, index=full_frames))
+
+            return filled.reset_index().rename(columns={"index": "frame"})
+
+        df = pd.DataFrame(tracked_rows)
+        interpolated_df = df.groupby("track_id", group_keys=False).apply(fill_track)
+        # Keep original DetectionFrame/Detection instances (and their OIDs).
+        # Add only generated rows from the interpolation result.
+        for frame_id, group in interpolated_df.groupby("frame"):
+            frame_id = int(frame_id)
+            detection_frame = self.detection_frames.get(frame_id)
+            if detection_frame is None:
+                detection_frame = DetectionFrame(frame_id, parent=self)
+                self.detection_frames[frame_id] = detection_frame
+            for _, row in group.iterrows():
+                if not bool(row["interpolated"]):
+                    continue
+                detection = Detection(
+                    row["x1"], row["y1"], row["x2"], row["y2"],
+                    labels[int(row["class_id"])],
+                    row["confidence"],
+                    parent=detection_frame,
+                    interpolated=True
+                )
+                detection_frame.detections.append(detection)
+        return self.detection_frames
 
     def __str__(self):
         return json.dumps({

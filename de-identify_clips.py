@@ -54,6 +54,16 @@ def main():
     else:
         log(f"- skipping detections")
 
+    #interpolation and cleanup of detections
+    if not args.skip or "interpolation" not in args.skip:
+        log(f"- interpolating detections")
+        for clip in tqdm(clips.clips, desc="Interpolating detections"):
+            clip.clip_detections.interpolate()
+        #save after interpolation
+        clips.save_clip_data(WORKDIR / "clips_zurich/clips.json")
+    else:
+        log(f"- skipping interpolation")
+
     #render bounding boxes on all clips
     if not args.skip or "bbox" not in args.skip:
         log(f"- rendering bounding boxes")
