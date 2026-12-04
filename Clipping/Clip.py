@@ -23,6 +23,7 @@ from shapely.geometry import shape
 import shapely
 import osmnx
 import pyproj
+import numpy as np
 
 class Clip(Trajectory):
     DEFAULT_WORKDIR = Path.home() / "Videos/clips"
@@ -116,6 +117,72 @@ class Clip(Trajectory):
     def clip_name(self):
         start = int(self.start.pos * 1000)/1000
         return f"{Path(self.start.path).stem}_at_{start:.3f}s.mp4"
+
+    def render_bounding_boxes(self, output_dir=None, verbose=False):
+        if not self.clip_detections.detection_frames:
+            print(f"no detections for clip {self.clip_name()}")
+            return
+        output_dir = Path(output_dir) if output_dir else (
+            Path(self.workdir) / "clips_zurich" / "detections" / self.clip_name().replace(".mp4", "")
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        frames = self.clip_to_frames()
+        frames = self.clip_detections.render_detections(frames=frames, output_dir=output_dir, save=False)
+
+        #combine frames into video
+
+        # Get dimensions and fps from the first frame (or your own values)
+        height, width, _ = frames[0].shape
+        fps = 29.97
+        output = output_dir / f"{self.clip_name().replace('.mp4', '_bbox.mp4')}"
+
+        # Build ffmpeg command
+        ffmpeg_cmd = [
+            'ffmpeg',
+            '-y',                     # overwrite output file
+            '-f', 'rawvideo',         # input format: raw video
+            '-vcodec', 'rawvideo',    # input codec: raw video
+            '-s', f'{width}x{height}',# frame size
+            '-pix_fmt', 'bgr24',      # pixel format (OpenCV frames are BGR)
+            '-r', str(fps),           # input frame rate
+            '-i', '-',                # read from stdin
+            '-c:v', 'libx264',        # output codec (H.264)
+            '-pix_fmt', 'yuv420p',    # output pixel format (compatible with most players)
+            '-preset', 'fast',        # encoding speed
+            '-crf', '23',             # quality (lower = better, 18–28 is typical)
+            str(output)
+        ]
+
+        # Start ffmpeg process
+        process = subprocess.Popen(
+            ffmpeg_cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=10**8  # large buffer for performance
+        )
+
+        # Write each frame to ffmpeg's stdin
+        try:
+            for frame in frames:
+                # Ensure frame is contiguous and in uint8
+                frame = np.ascontiguousarray(frame, dtype=np.uint8)
+                process.stdin.write(frame.tobytes())
+        except BrokenPipeError:
+            # ffmpeg may exit early if there's an error
+            pass
+        finally:
+            process.stdin.close()
+
+        # Wait for ffmpeg to finish and capture any error messages
+        stderr = process.stderr.read()
+        process.wait()
+
+        if process.returncode != 0:
+            print("ffmpeg failed with error:")
+            print(stderr.decode())
+        else:
+            self.log("Video created successfully.")
 
     def render_clip(self, output_path=None):
         source = list(map(lambda c: Path(c), self.files))

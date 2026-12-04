@@ -3,6 +3,7 @@ from pathlib import Path
 import time
 import math
 from tqdm import tqdm
+import argparse
 
 def main():
     WORKDIR = Path.home() / "Projects/Bike Footage/"
@@ -10,6 +11,14 @@ def main():
     GRAPHML_LOCATION = WORKDIR / "mapdata" / "zurich_graph.graphml"
     GRAPHML_LOC_CONSOLIDATED = WORKDIR / "mapdata"
     TOLERANCE = 15
+
+    parser = argparse.ArgumentParser(epilog="v{}")
+    parser.add_argument("-w", "--workdir", action="store", default=WORKDIR,
+                help="workdir (default: ./ )")
+    parser.add_argument("-s", "--skip", nargs="+", default=None,
+                help="steps to skip (default: None), options: detections, interpolation, bbox")
+
+    args = parser.parse_args()
 
     start = time.time()
     verbose = True    
@@ -22,7 +31,7 @@ def main():
 
     log("- loading clip data...")
 
-    clips = WORKDIR / "clips_zurich/clips.json"
+    clips = args.workdir / "clips_zurich/clips.json"
         
     clips = Clips.from_file(clips, verbose=True)
     log("- relinking clip data...")
@@ -36,11 +45,23 @@ def main():
     #clips.clips = clips.clips[:15]
 
     #run detections on all clips
-    log(f"- running detections")
-    for clip in tqdm(clips.clips):
-        log(f"- running detections on clip {clip.clip_name()}...")
-        clip.run_detections(verbose=False)
-        clips.save_clip_data(WORKDIR / "clips_zurich/clips.json")
+    if not args.skip or "detections" not in args.skip:
+        log(f"- running detections")
+        for clip in tqdm(clips.clips):
+            log(f"- running detections on clip {clip.clip_name()}...")
+            clip.run_detections(verbose=False)
+            clips.save_clip_data(WORKDIR / "clips_zurich/clips.json")
+    else:
+        log(f"- skipping detections")
+
+    #render bounding boxes on all clips
+    if not args.skip or "bbox" not in args.skip:
+        log(f"- rendering bounding boxes")
+        for clip in tqdm(clips.clips):
+            log(f"- rendering bounding boxes on clip {clip.clip_name()}...")
+            clip.render_bounding_boxes(output_dir="/home/dings/Projects/Bike Footage/clips_zurich/annotated/", verbose=True)
+    else:
+        log(f"- skipping bounding box rendering")
 
 if __name__ == "__main__":
     import onnxruntime as ort

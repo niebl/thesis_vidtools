@@ -123,7 +123,7 @@ class ClipDetections(SerializableCollection):
             self.detection_frames[detectionFrame.frame_number] = detectionFrame
         return frame_detections
     
-    def render_detections(self, frames=None, output_dir=None):
+    def render_detections(self, frames=None, output_dir=None, save=True):
         output_dir = output_dir or (self.parent.workdir / "annotated")
         output_dir.mkdir(parents=True, exist_ok=True)
         
@@ -143,12 +143,15 @@ class ClipDetections(SerializableCollection):
                             f"{label} ({confidence:.2f})", 
                             (x1, y1 - 10), 
                             cv2.FONT_HERSHEY_SIMPLEX, 
-                            0.5, (0, 255, 0), 2
+                            0.5, (255, 255, 255), 2
                         )
-            cv2.imwrite(os.path.join(out_dir, f"{frame_id}.png"), img)
+            if save:
+                frame_id = str(i).zfill(6)
+                cv2.imwrite(os.path.join(output_dir, f"{frame_id}.png"), frame)
         return frames
 
     def interpolate(self):
+        labels = ["license_plate", "face"]
         #interpolate missing detections between frames
 
         #first get detections that likely belong to the same object across frames
