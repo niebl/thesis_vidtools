@@ -174,8 +174,9 @@ class ClipDetections(SerializableCollection):
 
         tracker = ByteTrackTracker(
             track_activation_threshold=0.10,   # min confidence to start a new track
-            minimum_consecutive_frames=2,      # frames needed to confirm a track
+            minimum_consecutive_frames=1,      # frames needed to confirm a track
             lost_track_buffer=30,              # max gap before a track is dropped
+            minimum_iou_threshold=0.05,              # min IOU to match detections to existing tracks
         )
 
         tracked_rows = []
@@ -278,6 +279,15 @@ class ClipDetections(SerializableCollection):
                 )
                 detection_frame.detections.append(detection)
         return self.detection_frames
+
+    def cleanup(self):
+        # Remove detections that are too large
+        for frame in self.detection_frames.values():
+            frame.detections = [
+                detection for detection in frame.detections
+                if (detection.bbox["x2"] - detection.bbox["x1"]) < 128 and
+                   (detection.bbox["y2"] - detection.bbox["y1"]) < 128
+            ]
 
     def __str__(self):
         return json.dumps({

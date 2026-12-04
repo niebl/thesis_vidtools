@@ -59,6 +59,7 @@ def main():
         log(f"- interpolating detections")
         for clip in tqdm(clips.clips, desc="Interpolating detections"):
             clip.clip_detections.interpolate()
+            clip.clip_detections.cleanup()
         #save after interpolation
         clips.save_clip_data(WORKDIR / "clips_zurich/clips.json")
     else:
