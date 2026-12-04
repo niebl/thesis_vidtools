@@ -17,7 +17,7 @@ class GeometryType(Enum):
 class Trajectory(SerializableCollection):
     def __init__(
             self, 
-            geometry:list=[], 
+            geometry:list=None, 
             oid:str=None, 
             verbose:bool=False, 
             workdir=None,
@@ -27,7 +27,7 @@ class Trajectory(SerializableCollection):
         items_attribute = "geometry"
 
         super().__init__(oid=oid, verbose=verbose, workdir=workdir, items_attribute=items_attribute)
-        self.geometry = geometry
+        self.geometry = geometry or []
 
     @staticmethod
     def df_to_trajectory(df):

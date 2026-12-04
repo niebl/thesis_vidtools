@@ -18,10 +18,10 @@ from xml.dom import minidom
 class Track(Trajectory):
     items_attribute = "track"
 
-    def __init__(self, track=[], videos = [], oid:str = None, verbose:bool=False):
+    def __init__(self, track=None, videos=None, oid:str = None, verbose:bool=False):
         super().__init__(oid=oid, verbose=verbose)
-        self.track = track #Dataframe as read from GPX
-        self.videos = videos
+        self.track = track or [] #Dataframe as read from GPX
+        self.videos = videos or []
 
     # track_offset:= at sync point, timestamp_track - timestamp_video in seconds
     @classmethod

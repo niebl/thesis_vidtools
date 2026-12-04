@@ -99,7 +99,8 @@ class Serializable:
         
     #collects all OIDs in self, and references
     #might need parent tree, which is still broken
-    def collect_objects(self, objects={}):
+    def collect_objects(self, objects=None):
+        objects = objects or {}
         data = self.__dict__
         # if str(self.oid) in objects:
         #     return objects

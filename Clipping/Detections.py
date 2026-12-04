@@ -21,9 +21,9 @@ import warnings
 class ClipDetections(SerializableCollection):
     items_attribute = "detection_frames"
 
-    def __init__(self, parent: Clip = None, detection_frames={}, oid=None, done=False):
+    def __init__(self, parent: Clip = None, detection_frames=None, oid=None, done=False):
         super().__init__(parent=parent, oid=oid, items_attribute=self.items_attribute)
-        self.detection_frames = detection_frames
+        self.detection_frames = detection_frames or {}
         self.done = done
 
     def __tostr__(self):
@@ -169,11 +169,11 @@ class ClipDetections(SerializableCollection):
         self.detection_frames.push(value)
 
 class DetectionFrame(SerializableCollection):
-    def __init__(self, frame_number, parent: ClipDetections = None, detections = [], oid=None):
+    def __init__(self, frame_number, parent: ClipDetections=None, detections=None, oid=None):
         items_attribute = "detections"
         super().__init__(parent=parent, oid=oid, items_attribute=items_attribute)
         self.frame_number = frame_number
-        self.detections = []
+        self.detections = detections or []
 
     def __str__(self):
         return json.dumps({

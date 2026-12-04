@@ -5,9 +5,9 @@ from pathlib import Path
 from ..Serializable import Serializable, SerializableCollection, OID
 
 class SerializableFixture(Serializable):
-    def __init__(self, workdir=None, parent=None, oid=None, verbose=False, peers={}, child=None):
+    def __init__(self, workdir=None, parent=None, oid=None, verbose=False, peers=None, child=None):
         super().__init__(workdir=workdir, parent=parent, oid=oid, verbose=verbose)
-        self.peers = peers
+        self.peers = peers or {}
         if child:
             self.child = child
         self.build_parent_tree()
