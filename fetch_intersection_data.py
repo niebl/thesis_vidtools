@@ -11,6 +11,7 @@ import traceback
 import osmnx
 import math, time
 from tqdm import tqdm
+import argparse
 
 def get_features_along_linestring(
     linestring_geojson: dict,
@@ -52,7 +53,9 @@ def drop_service_ways(graph, exclude):
         "private", "destination", "permissive"
     }
     edges = osmnx.graph_to_gdfs(graph, nodes=False, edges=True)
-    mask = (edges["highway"] == "service" & edges["service"].isin(exclude))
+    mask = (
+        (edges["highway"] == "service") & edges["service"].isin(exclude)
+    )
     mask_private = (edges["access"].isin(exclude_access))
     footways = (edges["foot"].isin({"yes"}) & (edges["cycleway"].isin({"no"}) | edges["foot"].isin({"designated"})))
 
@@ -66,7 +69,7 @@ def drop_service_ways(graph, exclude):
 
 def main():
     WORKDIR = Path.home() / "Projects/Bike Footage/"
-    INPUT_MAPDATA = WORKDIR / "mapdata" / "zurich_highways.osm"
+    MAPDATA_LOCATION = WORKDIR / "mapdata"
     GRAPHML_LOCATION = WORKDIR / "mapdata" / "zurich_graph.graphml"
     GRAPHML_LOC_CONSOLIDATED = WORKDIR / "mapdata"
     TOLERANCE = 15
@@ -102,8 +105,73 @@ def main():
         "parking", "bus", "alley", "spur", "yard", "private", "parking_aisle, driveway"
     }
 
+    parser = argparse.ArgumentParser(epilog="v{}")
+    parser.add_argument("-f", "--force", action="store_true",
+            help="force consolidation? (True/False)")
+    parser.add_argument("-t", "--tolerance", action='append', nargs=2,
+            help="set osmnx consolidation tolerance for highway type (-t [type] [tolerance])")
+    parser.add_argument("-x", "--exclude", action='append', nargs='+',
+            help="list of service-ways to exclude (* in service=*)")
+    parser.add_argument("-m", "--mapdata", action="store", default=MAPDATA_LOCATION,
+            help="directory of mapdata .osm files and .graphml files (default: {{workdir}}/mapdata)")
+
+    args = parser.parse_args()
+
+    #override default tolerances if provided
+    for t in args.tolerance or []:
+        way_type, tol = t
+        TOLERANCE_BY_WAY[way_type] = float(tol)
+
+    if args.exclude:
+        EXCLUDE_SERVICE = set()
+        for exclusions in args.exclude:
+            EXCLUDE_SERVICE.update(exclusions)
+    
+
+    #look for existing graphml files
+    files = os.listdir(args.mapdata)
+    highest_indices = {
+        "z_cons": 0,
+        "m_cons": 0
+    }
+    for file in files:
+        if file.startswith("zurich") and file.endswith(".graphml"):
+            if file.startswith("zurich_cons"):
+                index = int(file.split("_")[-1].split(".")[0])
+                if index > highest_indices["z_cons"]:
+                    highest_indices["z_cons"] = index
+            #else:
+                # unconsolidated
+        if file.startswith("muenster") and file.endswith(".graphml"):
+            if file.startswith("muenster_cons"):
+                index = int(file.split("_")[-1].split(".")[0])
+                if index > highest_indices["m_cons"]:
+                    highest_indices["m_cons"] = index
+            #else:
+                # unconsolidated
+
+    zurich_filename = f"zurich_cons_{highest_indices['z_cons'] + 1}.graphml"
+    muenster_filename = f"muenster_cons_{highest_indices['m_cons'] + 1}.graphml"
+
+    #write params and tolerances to file for reference
+    with open(args.mapdata / "params" / f"{zurich_filename}.txt", "w") as f:
+        f.write(str(args))
+        f.write("\n")
+        f.write("tolerances by waytypes:\n")
+        f.write(str(TOLERANCE_BY_WAY))
+        f.write("\n")
+        f.write("excluded service-ways:\n")
+        f.write(str(EXCLUDE_SERVICE))
+        f.write("\n")
+        f.write("osmnx.settings.useful_tags_way:\n")
+        f.write(str(osmnx.settings.useful_tags_way))
+
+    #with open(args.mapdata / "params" / f"{muenster_filename}.txt", "w") as f:
+    #    f.write(str(args))
+
+
     start = time.time()
-    verbose = True    
+    verbose = True
     def log(*args, end="\n", verbose=verbose):
         current = time.time()
         runtime = math.floor( (current - start) * 1000 )
@@ -115,7 +183,7 @@ def main():
     #also requires pre-filtered osm data 
     log("- loading clip data...")
 
-    clips = WORKDIR / "clips_zurich/clips.json"
+    clips = WORKDIR / "clips_zurich/clips_for_turn_analysis.json"
         
     clips = Clips.from_file(clips, verbose=True)
     log("- relinking clip data...")
@@ -134,7 +202,7 @@ def main():
         log(f"      Graph: {len(graph.nodes)} nodes, {len(graph.edges)} edges")
     else:
         log("- building graph from osm data...")
-        graph = osmnx.graph_from_xml(INPUT_MAPDATA)
+        graph = osmnx.graph_from_xml(args.mapdata / "zurich_highways.osm")
         log(f"      Graph: {len(graph.nodes)} nodes, {len(graph.edges)} edges")
 
         log("- saving graph...")
@@ -147,7 +215,8 @@ def main():
     #nodes.save("nodes.html")
     #edges.save("edges.html")
 
-    graphml_consolidated_file = GRAPHML_LOC_CONSOLIDATED / f"zurich_dynamic_consolidation.graphml"
+    #graphml_consolidated_file = GRAPHML_LOC_CONSOLIDATED / f"zurich_dynamic_consolidation.graphml"
+    graphml_consolidated_file = GRAPHML_LOC_CONSOLIDATED / f"{zurich_filename}"
 
     DEFAULT = 12
     graph_cons = None
@@ -198,8 +267,8 @@ def main():
 
         log("- saving graphs to files...")
         nodes_cons, edges_cons = osmnx.graph_to_gdfs(graph_cons, nodes=True, edges=True)
-        nodes_cons.to_file(WORKDIR / "mapdata" / "nodes_zurich_consolidated.geojson", driver="GeoJSON")
-        edges_cons.to_file(WORKDIR / "mapdata" / "edges_zurich_consolidated.geojson", driver="GeoJSON")
+        nodes_cons.to_file(WORKDIR / "mapdata" / f"nodes_{Path(graphml_consolidated_file).stem}.geojson", driver="GeoJSON")
+        edges_cons.to_file(WORKDIR / "mapdata" / f"edges_{Path(graphml_consolidated_file).stem}.geojson", driver="GeoJSON")
 
     #print(f"Intersections found: {len(intersections)}")
     #print(intersections[["x", "y", "street_count"]].head())
@@ -276,7 +345,7 @@ def main():
 
     log("- saving observations csv")
     clip_observations = clips.to_csv()
-    output_path = Path(clips.workdir) / f"clips_turns_observations.csv"
+    output_path = Path(clips.workdir) / f"clips_turns_obs{Path(zurich_filename).stem}.csv"
     with open(output_path,"w",encoding="utf-8") as f:
         f.write(clip_observations)    
 

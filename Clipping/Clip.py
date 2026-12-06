@@ -84,9 +84,19 @@ class Clip(Trajectory):
         return data
 
     def to_csv_row(self, keys: list=None, delimiter: str=";"):
-        osmid_originals = self.intersection.get_osmid_originals() if self.intersection else None
-        if osmid_originals is not None and len(osmid_originals) > 1 and type(osmid_originals) != str:
-            osmid_originals = ",".join([str(osmid) for osmid in osmid_originals])
+        osmid_originals = (
+            self.intersection.get_osmid_originals()
+            if self.intersection
+            else None
+        )
+
+        if osmid_originals is None:
+            osmid_originals = "NA"
+        elif isinstance(osmid_originals, (list, tuple, set)):
+            osmid_originals = ",".join(str(value) for value in osmid_originals)
+        else:
+            osmid_originals = str(osmid_originals)
+
         row_data = {
             "clip_name": self.clip_name(),
             "oid": self.oid,

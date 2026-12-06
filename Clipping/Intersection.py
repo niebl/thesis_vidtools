@@ -92,12 +92,12 @@ class Intersection(Serializable):
         leg_count = 0
         for leg in self.get_legs():
             if not leg[2].get("highway") in exclude:
-                if leg[2].get("oneway", False) is True:
-                    leg_count += 0.5
-                else:
-                    leg_count += 1
+                leg_count += 1
         return leg_count
         #return math.ceil(leg_count)
+    
+    def is_signalized(self):
+        node = self.cons_g.nodes.get(self.node_id, {})
 
     def get_osmid_originals(self):
         node = self.cons_g.nodes.get(self.node_id, {})
